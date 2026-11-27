@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '@/lib/supabase';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -47,7 +47,19 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Plus, Edit, Trash2, Clock, Users, BookOpen, Calendar, FileSpreadsheet } from 'lucide-react';
+import {
+  Plus,
+  Edit,
+  Trash2,
+  Clock,
+  Users,
+  BookOpen,
+  Calendar,
+  FileSpreadsheet,
+  ChevronRight,
+  ChevronDown,
+  MapPin,
+} from 'lucide-react';
 import ManageTeachersModal from '@/components/ManageTeachersModal';
 import CalendarioAcademicoModal from '@/components/CalendarioAcademicoModal';
 import { downloadConcentradoExcel, ConcentradoRow } from '@/utils/concentradoExcel';
@@ -121,6 +133,9 @@ export default function ProgramasPage() {
   const [downloadingConcentrado, setDownloadingConcentrado] = useState(false);
   // 'all' = todos los docentes; cualquier otro valor = id del docente
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('all');
+
+  // Grupos (licenciaturas con varias sedes) que están desplegados
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
 
   const [formData, setFormData] = useState<FormData>({
     name: '',
@@ -228,6 +243,31 @@ export default function ProgramasPage() {
       throw error;
     }
   };
+
+  // ── Agrupación por licenciatura (mismo nombre + tipo) ─────────────────────
+  const groupedPrograms = useMemo(() => {
+    const map = new Map<string, ProgramWithRelations[]>();
+    programs.forEach((p) => {
+      const key = `${p.type}-${p.name.trim().toLowerCase()}`;
+      map.set(key, [...(map.get(key) || []), p]);
+    });
+    return Array.from(map.entries()).map(([key, items]) => ({
+      key,
+      name: items[0].name,
+      type: items[0].type,
+      items: [...items].sort((a, b) =>
+        (a.sede?.name || '').localeCompare(b.sede?.name || '', 'es')
+      ),
+    }));
+  }, [programs]);
+
+  const toggleGroup = (key: string) =>
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
 
   // ── Descarga del Concentrado General en Excel ─────────────────────────────
   // Filtra por: (a) docente elegido (o todos) y (b) semestres nones/pares
@@ -476,6 +516,19 @@ export default function ProgramasPage() {
     setIsModalOpen(true);
   };
 
+  // Agrega una nueva sede a una licenciatura existente (prellena nombre y tipo)
+  const openAddSedeModal = (name: string, type: string) => {
+    setEditingProgram(null);
+    setFormData({
+      name,
+      type: type as 'LIC' | 'LEIP' | 'MAE',
+      coordinator_id: '',
+      sede_id: '',
+    });
+    setErrors({});
+    setIsModalOpen(true);
+  };
+
   const openEditModal = (program: ProgramWithRelations) => {
     setEditingProgram(program);
     setFormData({
@@ -611,6 +664,95 @@ export default function ProgramasPage() {
     }
   };
 
+  // ── Botones de acciones de un programa (sede) ─────────────────────────────
+  const renderActions = (program: ProgramWithRelations) => (
+    <div className="flex justify-end gap-2">
+      <Link to={`/programas/${program.id}/horarios`}>
+        <Button variant="outline" size="sm" className="gap-1">
+          <Clock className="w-4 h-4" />
+          Horarios
+        </Button>
+      </Link>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => openCalendarioModal(program)}
+        className="gap-1 text-green-600 hover:text-green-700 hover:bg-green-50"
+        title="Generar calendario académico"
+      >
+        <Calendar className="w-4 h-4" />
+        Calendario
+      </Button>
+      {isAdmin && (
+        <>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => openEditModal(program)}
+            className="gap-1"
+          >
+            <Edit className="w-4 h-4" />
+            Editar
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => openDeleteDialog(program)}
+            className="gap-1 text-red-600 hover:text-red-700 hover:bg-red-50"
+          >
+            <Trash2 className="w-4 h-4" />
+            Eliminar
+          </Button>
+        </>
+      )}
+    </div>
+  );
+
+  // ── Fila de un programa (normal o como sub-fila de una sede) ──────────────
+  const renderProgramRow = (program: ProgramWithRelations, isChild = false) => (
+    <TableRow key={program.id} className={isChild ? 'bg-gray-50/60 dark:bg-slate-900/40' : ''}>
+      <TableCell className="font-medium">
+        {isChild ? (
+          <span className="pl-8 inline-flex items-center gap-2 text-gray-600 dark:text-slate-300">
+            <MapPin className="w-4 h-4" />
+            {program.sede?.name || 'Sin sede'}
+          </span>
+        ) : (
+          program.name
+        )}
+      </TableCell>
+      <TableCell>
+        {!isChild && (
+          <span className={`px-2 py-1 rounded-full text-xs font-semibold ${getTipoBadgeColor(program.type)}`}>
+            {program.type}
+          </span>
+        )}
+      </TableCell>
+      <TableCell>{isChild ? '' : program.sede ? program.sede.name : '-'}</TableCell>
+      <TableCell>{program.coordinador ? program.coordinador.name : '-'}</TableCell>
+      <TableCell className="text-center">
+        <button
+          onClick={() => openManageTeachersModal(program)}
+          className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-green-100 text-green-800 text-sm font-semibold hover:bg-green-200 hover:scale-110 transition-all cursor-pointer"
+          title="Gestionar maestros"
+        >
+          {program.maestros_count}
+        </button>
+      </TableCell>
+      <TableCell className="text-center">
+        <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-blue-100 text-blue-800 text-sm font-semibold">
+          {program.materias_count}
+        </span>
+      </TableCell>
+      <TableCell className="text-center">
+        <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-purple-100 text-purple-800 text-sm font-semibold">
+          {program.horarios_count}
+        </span>
+      </TableCell>
+      <TableCell className="text-right">{renderActions(program)}</TableCell>
+    </TableRow>
+  );
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -665,7 +807,7 @@ export default function ProgramasPage() {
         <CardHeader>
           <CardTitle>Lista de Programas</CardTitle>
           <CardDescription>
-            {programs.length} programa{programs.length !== 1 ? 's' : ''} registrado{programs.length !== 1 ? 's' : ''}
+            {groupedPrograms.length} programa{groupedPrograms.length !== 1 ? 's' : ''} · {programs.length} sede{programs.length !== 1 ? 's' : ''}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -693,86 +835,76 @@ export default function ProgramasPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {programs.length === 0 ? (
+                {groupedPrograms.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={8} className="text-center text-gray-500 py-8">
                       No hay programas registrados
                     </TableCell>
                   </TableRow>
                 ) : (
-                  programs.map((program) => (
-                    <TableRow key={program.id}>
-                      <TableCell className="font-medium">{program.name}</TableCell>
-                      <TableCell>
-                        <span className={`px-2 py-1 rounded-full text-xs font-semibold ${getTipoBadgeColor(program.type)}`}>
-                          {program.type}
-                        </span>
-                      </TableCell>
-                      <TableCell>{program.sede ? program.sede.name : '-'}</TableCell>
-                      <TableCell>{program.coordinador ? program.coordinador.name : '-'}</TableCell>
-                      <TableCell className="text-center">
-                        <button
-                          onClick={() => openManageTeachersModal(program)}
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-green-100 text-green-800 text-sm font-semibold hover:bg-green-200 hover:scale-110 transition-all cursor-pointer"
-                          title="Gestionar maestros"
+                  groupedPrograms.map((group) => {
+                    // Una sola sede → fila normal, como antes
+                    if (group.items.length === 1) return renderProgramRow(group.items[0]);
+
+                    const expanded = expandedGroups.has(group.key);
+                    const sum = (field: 'maestros_count' | 'materias_count' | 'horarios_count') =>
+                      group.items.reduce((acc, p) => acc + (p[field] || 0), 0);
+
+                    return (
+                      <Fragment key={group.key}>
+                        <TableRow
+                          className="cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-700/40"
+                          onClick={() => toggleGroup(group.key)}
                         >
-                          {program.maestros_count}
-                        </button>
-                      </TableCell>
-                      <TableCell className="text-center">
-                        <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-blue-100 text-blue-800 text-sm font-semibold">
-                          {program.materias_count}
-                        </span>
-                      </TableCell>
-                      <TableCell className="text-center">
-                        <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-purple-100 text-purple-800 text-sm font-semibold">
-                          {program.horarios_count}
-                        </span>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex justify-end gap-2">
-                          <Link to={`/programas/${program.id}/horarios`}>
-                            <Button variant="outline" size="sm" className="gap-1">
-                              <Clock className="w-4 h-4" />
-                              Horarios
-                            </Button>
-                          </Link>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => openCalendarioModal(program)}
-                            className="gap-1 text-green-600 hover:text-green-700 hover:bg-green-50"
-                            title="Generar calendario académico"
-                          >
-                            <Calendar className="w-4 h-4" />
-                            Calendario
-                          </Button>
-                          {isAdmin && (
-                            <>
+                          <TableCell className="font-medium">
+                            <span className="inline-flex items-center gap-2">
+                              {expanded
+                                ? <ChevronDown className="w-4 h-4" />
+                                : <ChevronRight className="w-4 h-4" />}
+                              {group.name}
+                            </span>
+                          </TableCell>
+                          <TableCell>
+                            <span className={`px-2 py-1 rounded-full text-xs font-semibold ${getTipoBadgeColor(group.type)}`}>
+                              {group.type}
+                            </span>
+                          </TableCell>
+                          <TableCell>
+                            <span className="px-2 py-1 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">
+                              {group.items.length} sedes
+                            </span>
+                          </TableCell>
+                          <TableCell className="text-gray-400">Varios</TableCell>
+                          <TableCell className="text-center">{sum('maestros_count')}</TableCell>
+                          <TableCell className="text-center">{sum('materias_count')}</TableCell>
+                          <TableCell className="text-center">{sum('horarios_count')}</TableCell>
+                          <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex justify-end gap-2">
+                              {isAdmin && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="gap-1"
+                                  onClick={() => openAddSedeModal(group.name, group.type)}
+                                >
+                                  <Plus className="w-4 h-4" />
+                                  Sede
+                                </Button>
+                              )}
                               <Button
                                 variant="outline"
                                 size="sm"
-                                onClick={() => openEditModal(program)}
-                                className="gap-1"
+                                onClick={() => toggleGroup(group.key)}
                               >
-                                <Edit className="w-4 h-4" />
-                                Editar
+                                {expanded ? 'Ocultar sedes' : 'Ver sedes'}
                               </Button>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => openDeleteDialog(program)}
-                                className="gap-1 text-red-600 hover:text-red-700 hover:bg-red-50"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                                Eliminar
-                              </Button>
-                            </>
-                          )}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                        {expanded && group.items.map((p) => renderProgramRow(p, true))}
+                      </Fragment>
+                    );
+                  })
                 )}
               </TableBody>
             </Table>
@@ -885,7 +1017,8 @@ export default function ProgramasPage() {
             <AlertDialogTitle>¿Estás seguro?</AlertDialogTitle>
             <AlertDialogDescription>
               Esta acción no se puede deshacer. Se eliminará permanentemente el programa{' '}
-              <strong>{deletingProgram?.name}</strong>.
+              <strong>{deletingProgram?.name}</strong>
+              {deletingProgram?.sede ? <> (sede {deletingProgram.sede.name})</> : null}.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

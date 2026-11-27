@@ -20,8 +20,9 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Plus, Edit, Trash2, ArrowLeft } from 'lucide-react';
+import { Plus, Edit, Trash2, ArrowLeft, Search, X, ChevronsUpDown, Check } from 'lucide-react';
 
 const NINGUNO = 'none';
 const HORAS = Array.from({ length: 15 }, (_, i) => i + 7); // 7 a 21
@@ -29,6 +30,102 @@ const FORM_VACIO = {
   materia_id: '', grupo_id: '', teacher_id: NINGUNO,
   hora_inicio: NINGUNO, hora_fin: NINGUNO, confirmada: false,
 };
+
+// Quita acentos y mayúsculas para que "jose" encuentre "José"
+const normalizar = (s: string) =>
+  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+// ── Selector con búsqueda escrita ────────────────────────────────────────────
+interface BuscableProps {
+  value: string;
+  onChange: (id: string) => void;
+  opciones: Catalogo[];
+  placeholder: string;
+  className?: string;
+  disabled?: boolean;
+}
+
+function Buscable({ value, onChange, opciones, placeholder, className = '', disabled }: BuscableProps) {
+  const [abierto, setAbierto] = useState(false);
+  const [texto, setTexto] = useState('');
+  const raiz = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!abierto) return;
+    const cerrar = (e: MouseEvent) => {
+      if (!raiz.current?.contains(e.target as Node)) setAbierto(false);
+    };
+    document.addEventListener('mousedown', cerrar);
+    return () => document.removeEventListener('mousedown', cerrar);
+  }, [abierto]);
+
+  const terminos = normalizar(texto.trim()).split(/\s+/).filter(Boolean);
+  const filtradas = opciones.filter(o => {
+    const n = normalizar(o.name);
+    return terminos.every(t => n.includes(t));
+  });
+
+  const elegir = (id: string) => {
+    onChange(id);
+    setAbierto(false);
+    setTexto('');
+  };
+
+  const seleccionada = opciones.find(o => o.id === value);
+
+  return (
+    <div ref={raiz} className={`relative ${className}`}>
+      <Button
+        type="button"
+        variant="outline"
+        disabled={disabled}
+        onClick={() => setAbierto(a => !a)}
+        className="w-full justify-between font-normal"
+      >
+        <span className={`truncate ${seleccionada ? '' : 'text-gray-500'}`}>
+          {seleccionada?.name || placeholder}
+        </span>
+        <ChevronsUpDown className="h-4 w-4 opacity-50 shrink-0" />
+      </Button>
+
+      {abierto && (
+        <div className="absolute z-50 mt-1 w-full min-w-[16rem] rounded-md border bg-white dark:bg-slate-800 dark:border-slate-700 shadow-lg">
+          <div className="p-2 border-b dark:border-slate-700">
+            <Input
+              autoFocus
+              value={texto}
+              onChange={e => setTexto(e.target.value)}
+              placeholder="Escribe para buscar..."
+              onKeyDown={e => {
+                if (e.key === 'Enter') {
+                  e.preventDefault(); // evita enviar el formulario
+                  if (filtradas[0]) elegir(filtradas[0].id);
+                }
+              }}
+            />
+          </div>
+          <div className="max-h-60 overflow-y-auto py-1">
+            {filtradas.length === 0 ? (
+              <p className="px-3 py-2 text-sm text-gray-500">Sin resultados</p>
+            ) : (
+              filtradas.map(o => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => elegir(o.id)}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-slate-700"
+                >
+                  <Check className={`h-4 w-4 shrink-0 ${o.id === value ? 'opacity-100' : 'opacity-0'}`} />
+                  <span>{o.name}</span>
+                </button>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function LeipHorariosPage() {
   const navigate = useNavigate();
@@ -48,6 +145,7 @@ export default function LeipHorariosPage() {
   const [eliminando, setEliminando] = useState<LeipAsignacion | null>(null);
   const [form, setForm] = useState(FORM_VACIO);
   const [guardando, setGuardando] = useState(false);
+  const [busqueda, setBusqueda] = useState('');
   const solicitud = useRef(0);
 
   // Catálogos
@@ -110,6 +208,9 @@ export default function LeipHorariosPage() {
   };
 
   useEffect(() => { cargar(); }, [periodoId, sedeId]);
+
+  // Al cambiar de sede o periodo se limpia la búsqueda de la tabla
+  useEffect(() => { setBusqueda(''); }, [periodoId, sedeId]);
 
   const abrir = (a?: LeipAsignacion) => {
     setEditando(a || null);
@@ -215,12 +316,37 @@ export default function LeipHorariosPage() {
     (a.materia?.orden || 0) - (b.materia?.orden || 0) ||
     (a.grupo?.orden || 0) - (b.grupo?.orden || 0));
 
+  // ── Búsqueda escrita en la tabla ──────────────────────────────────────────
+  // Busca en materia, módulo, grupo, asesor, horario y estado. Todas las
+  // palabras escritas deben coincidir (ej. "arte pendiente", "juan b").
+  const terminosBusqueda = normalizar(busqueda.trim()).split(/\s+/).filter(Boolean);
+  const visibles = terminosBusqueda.length === 0
+    ? ordenadas
+    : ordenadas.filter(a => {
+        const texto = normalizar([
+          `modulo ${a.materia?.modulo_numero ?? ''}`,
+          a.materia?.nombre ?? '',
+          a.grupo?.letra ?? '',
+          a.teacher?.name || 'sin asesor',
+          a.hora_inicio !== null ? `${a.hora_inicio}:00 ${a.hora_fin}:00` : 'sin definir',
+          a.confirmada ? 'confirmada' : 'pendiente',
+        ].join(' '));
+        return terminosBusqueda.every(t => texto.includes(t));
+      });
+
+  // Opciones de los selectores buscables
+  const opcionesMateria: Catalogo[] = materias.map(m => ({
+    id: m.id,
+    name: `[${m.modulo_numero}] ${m.nombre}`,
+  }));
+
   const opcionesAsesor: Catalogo[] = asesores.flatMap(a => (a.teacher ? [a.teacher] : []));
   // Conserva al asesor ya asignado aunque ya no esté activo en la zona
   if (editando?.teacher && !opcionesAsesor.some(t => t.id === editando.teacher_id)) {
     opcionesAsesor.push(editando.teacher);
   }
   opcionesAsesor.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  const opcionesAsesorConNinguno: Catalogo[] = [{ id: NINGUNO, name: 'Sin asesor' }, ...opcionesAsesor];
 
   const selectorHora = (campo: 'hora_inicio' | 'hora_fin', etiqueta: string) => (
     <div className="grid gap-2">
@@ -259,19 +385,51 @@ export default function LeipHorariosPage() {
               ))}
             </SelectContent>
           </Select>
-          <Select value={sedeId} onValueChange={setSedeId}>
-            <SelectTrigger className="w-64"><SelectValue placeholder="Selecciona la sede" /></SelectTrigger>
-            <SelectContent>
-              {sedes.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
-            </SelectContent>
-          </Select>
+          {/* Sede con búsqueda escrita */}
+          <Buscable
+            className="w-64"
+            value={sedeId}
+            onChange={setSedeId}
+            opciones={sedes}
+            placeholder="Selecciona la sede"
+          />
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
-          <CardTitle>Sábados</CardTitle>
-          <CardDescription>Materias por grupo, asesor y horario</CardDescription>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <CardTitle>Sábados</CardTitle>
+              <CardDescription>
+                Materias por grupo, asesor y horario
+                {sedeId && !cargando && ordenadas.length > 0 && (
+                  <> · {visibles.length} de {ordenadas.length}</>
+                )}
+              </CardDescription>
+            </div>
+            {sedeId && ordenadas.length > 0 && (
+              <div className="relative w-full sm:w-80">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
+                <Input
+                  value={busqueda}
+                  onChange={e => setBusqueda(e.target.value)}
+                  placeholder="Buscar materia, grupo, asesor, estado..."
+                  className="pl-9 pr-9"
+                />
+                {busqueda && (
+                  <button
+                    type="button"
+                    onClick={() => setBusqueda('')}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                    title="Limpiar búsqueda"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </CardHeader>
         <CardContent className="overflow-x-auto">
           {!sedeId ? (
@@ -280,6 +438,10 @@ export default function LeipHorariosPage() {
             <p className="text-center text-gray-500 py-8">Cargando...</p>
           ) : ordenadas.length === 0 ? (
             <p className="text-center text-gray-500 py-8">No hay asignaciones</p>
+          ) : visibles.length === 0 ? (
+            <p className="text-center text-gray-500 py-8">
+              Sin resultados para “{busqueda}”
+            </p>
           ) : (
             <Table>
               <TableHeader>
@@ -293,8 +455,13 @@ export default function LeipHorariosPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {ordenadas.map(a => (
-                  <TableRow key={a.id}>
+                {visibles.map(a => (
+                  <TableRow
+                    key={a.id}
+                    className="cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-700/40"
+                    onClick={() => abrir(a)}
+                    title="Clic para editar"
+                  >
                     <TableCell>[{a.materia?.modulo_numero}] {a.materia?.nombre}</TableCell>
                     <TableCell>{a.grupo?.letra}</TableCell>
                     <TableCell>{a.teacher?.name || 'Sin asesor'}</TableCell>
@@ -302,7 +469,7 @@ export default function LeipHorariosPage() {
                       {a.hora_inicio !== null ? `${a.hora_inicio}:00 - ${a.hora_fin}:00` : 'Sin definir'}
                     </TableCell>
                     <TableCell>{a.confirmada ? 'Confirmada' : 'Pendiente'}</TableCell>
-                    <TableCell className="text-right">
+                    <TableCell className="text-right" onClick={e => e.stopPropagation()}>
                       <div className="flex justify-end gap-1">
                         <Button variant="outline" size="sm" onClick={() => abrir(a)} title="Editar">
                           <Edit className="h-4 w-4" />
@@ -329,14 +496,12 @@ export default function LeipHorariosPage() {
             </DialogHeader>
             <div className="grid gap-2">
               <Label>Materia</Label>
-              <Select value={form.materia_id} onValueChange={v => setForm({ ...form, materia_id: v })}>
-                <SelectTrigger><SelectValue placeholder="Seleccionar" /></SelectTrigger>
-                <SelectContent>
-                  {materias.map(m => (
-                    <SelectItem key={m.id} value={m.id}>[{m.modulo_numero}] {m.nombre}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Buscable
+                value={form.materia_id}
+                onChange={id => setForm({ ...form, materia_id: id })}
+                opciones={opcionesMateria}
+                placeholder="Seleccionar"
+              />
             </div>
             <div className="grid gap-2">
               <Label>Grupo</Label>
@@ -349,13 +514,12 @@ export default function LeipHorariosPage() {
             </div>
             <div className="grid gap-2">
               <Label>Asesor de la zona</Label>
-              <Select value={form.teacher_id} onValueChange={v => setForm({ ...form, teacher_id: v })}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NINGUNO}>Sin asesor</SelectItem>
-                  {opcionesAsesor.map(t => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              <Buscable
+                value={form.teacher_id}
+                onChange={id => setForm({ ...form, teacher_id: id })}
+                opciones={opcionesAsesorConNinguno}
+                placeholder="Sin asesor"
+              />
             </div>
             <div className="grid grid-cols-2 gap-4">
               {selectorHora('hora_inicio', 'Hora inicio')}
