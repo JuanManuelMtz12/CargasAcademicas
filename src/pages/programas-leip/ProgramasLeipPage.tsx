@@ -1,682 +1,332 @@
-import { useEffect, useState } from 'react';
+// En la nueva estructura LEIP esta página administra periodos y asesores por zona (sede)
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Clock } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { toast } from 'sonner';
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card';
+  Catalogo, LeipAsesorZona, LeipPeriodo, formatoFecha, mensajeError,
+} from '@/lib/leip';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
-import { Plus, Edit, Trash2, Users, BookOpen, Calendar } from 'lucide-react';
-import ManageTeachersModal from '@/components/ManageTeachersModal';
-import CalendarioAcademicoModal from '@/components/CalendarioAcademicoModal';
+import { Plus, Edit, Trash2, Clock } from 'lucide-react';
 
-interface LeipProgram {
-  id: string;
-  name: string;
-  coordinator_id: string | null;
-  sede_id: string | null;
-  created_at?: string;
-}
-
-interface LeipProgramWithRelations extends LeipProgram {
-  coordinador?: { id: string; name: string } | null;
-  sede?: { id: string; name: string } | null;
-  maestros_count: number;
-  materias_count: number;
-}
-
-interface Sede {
-  id: string;
-  name: string;
-}
-
-interface Teacher {
-  id: string;
-  name: string;
-}
-
-interface FormData {
-  name: string;
-  coordinator_id: string;
-  sede_id: string;
-}
+const FORM_VACIO = { nombre: '', fecha_inicio: '', fecha_fin: '' };
 
 export default function ProgramasLeipPage() {
-  const [programs, setPrograms] = useState<LeipProgramWithRelations[]>([]);
-  const [sedes, setSedes] = useState<Sede[]>([]);
-  const [teachers, setTeachers] = useState<Teacher[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
-  const [editingProgram, setEditingProgram] = useState<LeipProgramWithRelations | null>(null);
-  const [deletingProgram, setDeletingProgram] = useState<LeipProgramWithRelations | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [isManageTeachersModalOpen, setIsManageTeachersModalOpen] = useState(false);
-  const [managingProgram, setManagingProgram] = useState<LeipProgramWithRelations | null>(null);
-  const [isCalendarioModalOpen, setIsCalendarioModalOpen] = useState(false);
-  const [calendarioProgram, setCalendarioProgram] = useState<LeipProgramWithRelations | null>(null);
+  const [periodos, setPeriodos] = useState<LeipPeriodo[]>([]);
+  const [periodoId, setPeriodoId] = useState('');
+  const [asesores, setAsesores] = useState<LeipAsesorZona[]>([]);
+  const [sedes, setSedes] = useState<Catalogo[]>([]);
+  const [teachers, setTeachers] = useState<Catalogo[]>([]);
+  const [nuevoTeacher, setNuevoTeacher] = useState('');
+  const [nuevaSede, setNuevaSede] = useState('');
+  const [abierto, setAbierto] = useState(false);
+  const [editando, setEditando] = useState<LeipPeriodo | null>(null);
+  const [form, setForm] = useState(FORM_VACIO);
+  const [ocupado, setOcupado] = useState(false);
+  const solicitud = useRef(0);
 
-  const [formData, setFormData] = useState<FormData>({
-    name: '',
-    coordinator_id: '',
-    sede_id: '',
-  });
-
-  const [errors, setErrors] = useState<Partial<Record<keyof FormData, string>>>({});
-
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  const loadData = async () => {
-    setLoading(true);
-    try {
-      await Promise.all([loadPrograms(), loadSedes(), loadTeachers()]);
-    } catch (error) {
-      console.error('Error loading data:', error);
-      toast.error('Error al cargar los datos');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const loadPrograms = async () => {
-    try {
-      // Obtener programas LEIP con datos relacionados
-      const { data: programsData, error: programsError } = await supabase
-        .from('leip_programs')
-        .select(`
-          *,
-          coordinador:coordinator_id (id, name),
-          sede:sede_id (id, name)
-        `)
-        .order('name');
-
-      if (programsError) throw programsError;
-
-      // Obtener conteos para cada programa
-      const programsWithCounts = await Promise.all(
-        (programsData || []).map(async (program) => {
-          // Contar maestros asignados
-          const { count: maestrosCount } = await supabase
-            .from('teacher_leip_program')
-            .select('*', { count: 'exact', head: true })
-            .eq('leip_program_id', program.id);
-
-          // Contar materias
-          const { count: materiasCount } = await supabase
-            .from('leip_subjects')
-            .select('*', { count: 'exact', head: true })
-            .eq('leip_program_id', program.id);
-
-          return {
-            ...program,
-            maestros_count: maestrosCount || 0,
-            materias_count: materiasCount || 0,
-          };
-        })
-      );
-
-      setPrograms(programsWithCounts);
-    } catch (error) {
-      console.error('Error loading programs:', error);
-      throw error;
-    }
-  };
-
-  const loadSedes = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('sedes')
-        .select('*')
-        .order('name');
-
-      if (error) throw error;
-      setSedes(data || []);
-    } catch (error) {
-      console.error('Error loading sedes:', error);
-      throw error;
-    }
-  };
-
-  const loadTeachers = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('teachers')
-        .select('*')
-        .order('name');
-
-      if (error) throw error;
-      setTeachers(data || []);
-    } catch (error) {
-      console.error('Error loading teachers:', error);
-      throw error;
-    }
-  };
-
-  const openCreateModal = () => {
-    setEditingProgram(null);
-    setFormData({
-      name: '',
-      coordinator_id: '',
-      sede_id: '',
-    });
-    setErrors({});
-    setIsModalOpen(true);
-  };
-
-  const openEditModal = (program: LeipProgramWithRelations) => {
-    setEditingProgram(program);
-    setFormData({
-      name: program.name,
-      coordinator_id: program.coordinator_id || '',
-      sede_id: program.sede_id || '',
-    });
-    setErrors({});
-    setIsModalOpen(true);
-  };
-
-  const closeModal = () => {
-    setIsModalOpen(false);
-    setEditingProgram(null);
-    setFormData({
-      name: '',
-      coordinator_id: '',
-      sede_id: '',
-    });
-    setErrors({});
-  };
-
-  const validateForm = (): boolean => {
-    const newErrors: Partial<Record<keyof FormData, string>> = {};
-
-    if (!formData.name.trim()) {
-      newErrors.name = 'El nombre es requerido';
-    }
-
-    if (!formData.sede_id) {
-      newErrors.sede_id = 'La sede es requerida';
-    }
-
-    if (!formData.coordinator_id) {
-      newErrors.coordinator_id = 'El coordinador es requerido';
-    }
-
-    setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-
-    if (!validateForm()) {
-      toast.error('Por favor corrija los errores en el formulario');
+  const cargarPeriodos = async () => {
+    const { data, error } = await supabase
+      .from('leip_periodos').select('*').order('fecha_inicio', { ascending: false });
+    if (error) {
+      toast.error(mensajeError(error, 'Error al cargar periodos'));
       return;
     }
-
-    setSubmitting(true);
-
-    try {
-      const programData = {
-        name: formData.name.trim(),
-        coordinator_id: formData.coordinator_id || null,
-        sede_id: formData.sede_id || null,
-      };
-
-      if (editingProgram) {
-        // Actualizar
-        const { error } = await supabase
-          .from('leip_programs')
-          .update(programData)
-          .eq('id', editingProgram.id);
-
-        if (error) throw error;
-        toast.success('Programa LEIP actualizado exitosamente');
-      } else {
-        // Crear
-        const { error } = await supabase
-          .from('leip_programs')
-          .insert([programData]);
-
-        if (error) throw error;
-        toast.success('Programa LEIP creado exitosamente');
-      }
-
-      closeModal();
-      await loadPrograms();
-    } catch (error: any) {
-      console.error('Error saving program:', error);
-      toast.error(error.message || 'Error al guardar el programa');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const openDeleteDialog = (program: LeipProgramWithRelations) => {
-    setDeletingProgram(program);
-    setIsDeleteDialogOpen(true);
-  };
-
-  const closeDeleteDialog = () => {
-    setIsDeleteDialogOpen(false);
-    setDeletingProgram(null);
-  };
-
-  const handleDelete = async () => {
-    if (!deletingProgram) return;
-
-    try {
-      // Verificar si hay relaciones que impidan el borrado
-      const { count: materiasCount } = await supabase
-        .from('leip_subjects')
-        .select('*', { count: 'exact', head: true })
-        .eq('leip_program_id', deletingProgram.id);
-
-      if (materiasCount && materiasCount > 0) {
-        toast.error('No se puede eliminar el programa porque tiene materias asociadas');
-        closeDeleteDialog();
-        return;
-      }
-
-      const { count: maestrosCount } = await supabase
-        .from('teacher_leip_program')
-        .select('*', { count: 'exact', head: true })
-        .eq('leip_program_id', deletingProgram.id);
-
-      if (maestrosCount && maestrosCount > 0) {
-        toast.error('No se puede eliminar el programa porque tiene maestros asignados');
-        closeDeleteDialog();
-        return;
-      }
-
-      // Verificar si hay grupos asignados al programa
-      const { count: gruposCount } = await supabase
-        .from('groups')
-        .select('*', { count: 'exact', head: true })
-        .eq('leip_program_id', deletingProgram.id);
-
-      if (gruposCount && gruposCount > 0) {
-        toast.error('No se puede eliminar el programa porque tiene grupos asignados');
-        closeDeleteDialog();
-        return;
-      }
-
-      const { error } = await supabase
-        .from('leip_programs')
-        .delete()
-        .eq('id', deletingProgram.id);
-
-      if (error) throw error;
-
-      toast.success('Programa LEIP eliminado exitosamente');
-      closeDeleteDialog();
-      await loadPrograms();
-    } catch (error: any) {
-      console.error('Error deleting program:', error);
-      toast.error(error.message || 'Error al eliminar el programa');
-    }
-  };
-
-  const openManageTeachersModal = (program: LeipProgramWithRelations) => {
-    setManagingProgram(program);
-    setIsManageTeachersModalOpen(true);
-  };
-
-  const closeManageTeachersModal = () => {
-    setIsManageTeachersModalOpen(false);
-    setManagingProgram(null);
-  };
-
-  const handleTeachersUpdate = async () => {
-    // Recargar solo los programas para actualizar el contador
-    await loadPrograms();
-  };
-
-  const openCalendarioModal = (program: LeipProgramWithRelations) => {
-    setCalendarioProgram(program);
-    setIsCalendarioModalOpen(true);
-  };
-
-  const closeCalendarioModal = () => {
-    setIsCalendarioModalOpen(false);
-    setCalendarioProgram(null);
-  };
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
-      </div>
+    const lista = (data || []) as LeipPeriodo[];
+    setPeriodos(lista);
+    setPeriodoId(actual =>
+      lista.some(p => p.id === actual)
+        ? actual
+        : (lista.find(p => p.activo) || lista[0])?.id || '',
     );
-  }
+  };
+
+  const cargarAsesores = async (id: string) => {
+    const turno = ++solicitud.current;
+    setAsesores([]);
+    if (!id) return;
+    const { data, error } = await supabase
+      .from('leip_asesor_periodo_zona')
+      .select('*, teacher:teachers(id, name)')
+      .eq('periodo_id', id);
+    if (turno !== solicitud.current) return; // se cambió de periodo
+    if (error) toast.error(mensajeError(error, 'Error al cargar asesores'));
+    else setAsesores((data || []) as unknown as LeipAsesorZona[]);
+  };
+
+  useEffect(() => {
+    cargarPeriodos();
+    (async () => {
+      const [s, t] = await Promise.all([
+        supabase.from('sedes').select('id, name').order('name'),
+        supabase.from('teachers').select('id, name').order('name'),
+      ]);
+      if (s.error || t.error) toast.error('Error al cargar sedes o docentes');
+      setSedes((s.data || []) as Catalogo[]);
+      setTeachers((t.data || []) as Catalogo[]);
+    })();
+  }, []);
+
+  useEffect(() => { cargarAsesores(periodoId); }, [periodoId]);
+
+  const abrir = (p?: LeipPeriodo) => {
+    setEditando(p || null);
+    setForm(p ? { nombre: p.nombre, fecha_inicio: p.fecha_inicio, fecha_fin: p.fecha_fin } : FORM_VACIO);
+    setAbierto(true);
+  };
+
+  const guardarPeriodo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form.nombre.trim() || !form.fecha_inicio || !form.fecha_fin) {
+      toast.error('Completa todos los campos');
+      return;
+    }
+    if (form.fecha_inicio >= form.fecha_fin) {
+      toast.error('La fecha final debe ser posterior al inicio');
+      return;
+    }
+    setOcupado(true);
+    const datos = { ...form, nombre: form.nombre.trim() };
+    // Al insertar, un trigger copia los asesores activos del periodo con inicio más reciente
+    const { error } = editando
+      ? await supabase.from('leip_periodos').update(datos).eq('id', editando.id)
+      : await supabase.from('leip_periodos').insert(datos);
+    setOcupado(false);
+    if (error) {
+      toast.error(mensajeError(error, 'Error al guardar el periodo'));
+      return;
+    }
+    toast.success('Periodo guardado');
+    setAbierto(false);
+    await cargarPeriodos();
+  };
+
+  // Primero activa el elegido y después desactiva los demás. No es una sola transacción.
+  const activar = async (id: string) => {
+    setOcupado(true);
+    let { error } = await supabase.from('leip_periodos').update({ activo: true }).eq('id', id);
+    if (!error) {
+      ({ error } = await supabase.from('leip_periodos').update({ activo: false }).neq('id', id));
+    }
+    setOcupado(false);
+    if (error) toast.error(mensajeError(error, 'No se pudo cambiar el periodo activo. Revisa la lista.'));
+    else toast.success('Periodo activo actualizado');
+    await cargarPeriodos();
+  };
+
+  const eliminarPeriodo = async (p: LeipPeriodo) => {
+    // El borrado es en cascada: no permitir si hay asignaciones
+    const { count, error: errorConteo } = await supabase
+      .from('leip_asignaciones')
+      .select('id', { count: 'exact', head: true })
+      .eq('periodo_id', p.id);
+    if (errorConteo || count === null) {
+      toast.error('No se pudo comprobar las asignaciones. No se eliminó.');
+      return;
+    }
+    if (count > 0) {
+      toast.error('No se puede eliminar: el periodo tiene asignaciones');
+      return;
+    }
+    if (!window.confirm(`¿Eliminar ${p.nombre}? También se quitarán sus asesores por zona.`)) return;
+    const { error } = await supabase.from('leip_periodos').delete().eq('id', p.id);
+    if (error) toast.error(mensajeError(error, 'Error al eliminar'));
+    else await cargarPeriodos();
+  };
+
+  const agregarAsesor = async () => {
+    if (!periodoId || !nuevoTeacher || !nuevaSede) return;
+    setOcupado(true);
+    const { error } = await supabase.from('leip_asesor_periodo_zona').insert({
+      periodo_id: periodoId, teacher_id: nuevoTeacher, sede_id: nuevaSede, activo: true,
+    });
+    setOcupado(false);
+    if (error) {
+      toast.error(mensajeError(error, 'Error al agregar asesor'));
+      return;
+    }
+    setNuevoTeacher('');
+    await cargarAsesores(periodoId);
+  };
+
+  const cambiarAsesor = async (id: string, cambios: { activo?: boolean; sede_id?: string }) => {
+    const { error } = await supabase.from('leip_asesor_periodo_zona').update(cambios).eq('id', id);
+    if (error) toast.error(mensajeError(error, 'Error al actualizar asesor'));
+    await cargarAsesores(periodoId);
+  };
+
+  // Un asesor solo puede tener una sede por periodo
+  const disponibles = teachers.filter(t => !asesores.some(a => a.teacher_id === t.id));
+  const ordenados = [...asesores].sort((a, b) =>
+    (a.teacher?.name || '').localeCompare(b.teacher?.name || '', 'es'));
 
   return (
     <div className="space-y-6">
       <div className="flex justify-between items-center">
         <div>
-          <h1 className="text-3xl font-bold text-gray-900 dark:text-slate-100">Programas LEIP</h1>
-          <p className="text-gray-600 dark:text-slate-400 mt-1">
-            Gestión de programas sabatinos
-          </p>
+          <h1 className="text-3xl font-bold text-gray-900 dark:text-slate-100">LEIP</h1>
+          <p className="text-gray-600 dark:text-slate-400 mt-1">Periodos y asesores por zona</p>
         </div>
-        <Button onClick={openCreateModal} className="gap-2">
-          <Plus className="w-4 h-4" />
-          Nuevo Programa
+        <Button onClick={() => abrir()} className="gap-2">
+          <Plus className="w-4 h-4" /> Nuevo Periodo
         </Button>
       </div>
 
-      <Card className="dark:bg-slate-800 dark:border-slate-700">
-        <CardHeader>
-          <CardTitle>Lista de Programas LEIP</CardTitle>
-          <CardDescription>
-            {programs.length} programa{programs.length !== 1 ? 's' : ''} registrado{programs.length !== 1 ? 's' : ''}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Nombre</TableHead>
-                  <TableHead>Sede</TableHead>
-                  <TableHead>Coordinador</TableHead>
-                  <TableHead className="text-center">
-                    <Users className="w-4 h-4 inline mr-1" />
-                    Maestros
-                  </TableHead>
-                  <TableHead className="text-center">
-                    <BookOpen className="w-4 h-4 inline mr-1" />
-                    Módulos
-                  </TableHead>
-                  <TableHead className="text-right">Acciones</TableHead>
+      <Card>
+        <CardHeader><CardTitle>Periodos</CardTitle></CardHeader>
+        <CardContent className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Nombre</TableHead>
+                <TableHead>Inicio</TableHead>
+                <TableHead>Fin</TableHead>
+                <TableHead>Estado</TableHead>
+                <TableHead className="text-right">Acciones</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {periodos.map(p => (
+                <TableRow key={p.id}>
+                  <TableCell className="font-medium">{p.nombre}</TableCell>
+                  <TableCell>{formatoFecha(p.fecha_inicio)}</TableCell>
+                  <TableCell>{formatoFecha(p.fecha_fin)}</TableCell>
+                  <TableCell>
+                    {p.activo ? 'Activo' : (
+                      <Button variant="outline" size="sm" disabled={ocupado} onClick={() => activar(p.id)}>
+                        Activar
+                      </Button>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <div className="flex justify-end gap-2">
+                      <Link to={`/leip-horarios?periodo=${p.id}`}>
+                        <Button variant="outline" size="sm" className="gap-1">
+                          <Clock className="w-4 h-4" /> Asignaciones
+                        </Button>
+                      </Link>
+                      <Button variant="outline" size="sm" onClick={() => abrir(p)} title="Editar">
+                        <Edit className="w-4 h-4" />
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={() => eliminarPeriodo(p)} title="Eliminar">
+                        <Trash2 className="w-4 h-4 text-red-600" />
+                      </Button>
+                    </div>
+                  </TableCell>
                 </TableRow>
-              </TableHeader>
-              <TableBody>
-                {programs.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-center text-gray-500 py-8">
-                      No hay programas LEIP registrados
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  programs.map((program) => (
-                    <TableRow key={program.id}>
-                      <TableCell className="font-medium">{program.name}</TableCell>
-                      <TableCell>
-                        {program.sede ? program.sede.name : '-'}
-                      </TableCell>
-                      <TableCell>
-                        {program.coordinador ? program.coordinador.name : '-'}
-                      </TableCell>
-                      <TableCell className="text-center">
-                        <button
-                          onClick={() => openManageTeachersModal(program)}
-                          className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-green-100 text-green-800 text-sm font-semibold hover:bg-green-200 hover:scale-110 transition-all cursor-pointer"
-                          title="Gestionar maestros"
-                        >
-                          {program.maestros_count}
-                        </button>
-                      </TableCell>
-                      <TableCell className="text-center">
-                        <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-blue-100 text-blue-800 text-sm font-semibold">
-                          {program.materias_count}
-                        </span>
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex justify-end gap-2">
-                          <Link to={`/grupos-leip?programId=${program.id}`}>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="gap-1 text-purple-600 hover:text-purple-700 hover:bg-purple-50"
-                              title="Ver/editar grupos de este programa"
-                            >
-                              <Users className="w-4 h-4" />
-                              Grupos
-                            </Button>
-                          </Link>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => openCalendarioModal(program)}
-                            className="gap-1 text-green-600 hover:text-green-700 hover:bg-green-50"
-                            title="Generar calendario académico"
-                          >
-                            <Calendar className="w-4 h-4" />
-                            Calendario
-                          </Button>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => openEditModal(program)}
-                            className="gap-1"
-                          >
-                            <Edit className="w-4 h-4" />
-                            Editar
-                          </Button>
-                          <Link to={`/programas-leip/${program.id}/horarios`}>
-                            <Button variant="outline" size="sm" className="gap-1">
-                              <Clock className="w-4 h-4" />
-                              Horarios
-                            </Button>
-                          </Link>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => openDeleteDialog(program)}
-                            className="gap-1 text-red-600 hover:text-red-700 hover:bg-red-50"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                            Eliminar
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </div>
+              ))}
+            </TableBody>
+          </Table>
         </CardContent>
       </Card>
 
-      {/* Modal de Creación/Edición */}
-      <Dialog open={isModalOpen} onOpenChange={closeModal}>
-        <DialogContent className="sm:max-w-[500px]">
-          <form onSubmit={handleSubmit}>
+      <Card>
+        <CardHeader>
+          <CardTitle>Asesores por zona</CardTitle>
+          <CardDescription>Cada asesor tiene una sede por periodo.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="flex flex-wrap gap-3">
+            <Select value={periodoId} onValueChange={setPeriodoId}>
+              <SelectTrigger className="w-56"><SelectValue placeholder="Periodo" /></SelectTrigger>
+              <SelectContent>
+                {periodos.map(p => <SelectItem key={p.id} value={p.id}>{p.nombre}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={nuevoTeacher} onValueChange={setNuevoTeacher}>
+              <SelectTrigger className="w-72"><SelectValue placeholder="Docente" /></SelectTrigger>
+              <SelectContent>
+                {disponibles.map(t => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select value={nuevaSede} onValueChange={setNuevaSede}>
+              <SelectTrigger className="w-56"><SelectValue placeholder="Sede" /></SelectTrigger>
+              <SelectContent>
+                {sedes.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Button onClick={agregarAsesor} disabled={ocupado || !periodoId || !nuevoTeacher || !nuevaSede}>
+              Agregar
+            </Button>
+          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Asesor</TableHead>
+                <TableHead>Sede</TableHead>
+                <TableHead className="text-right">Estado</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {ordenados.map(a => (
+                <TableRow key={a.id}>
+                  <TableCell>{a.teacher?.name || 'Sin docente'}</TableCell>
+                  <TableCell>
+                    <Select value={a.sede_id || ''} onValueChange={v => cambiarAsesor(a.id, { sede_id: v })}>
+                      <SelectTrigger className="w-56"><SelectValue placeholder="Sin sede" /></SelectTrigger>
+                      <SelectContent>
+                        {sedes.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </TableCell>
+                  <TableCell className="text-right">
+                    <Button variant="outline" size="sm"
+                      onClick={() => cambiarAsesor(a.id, { activo: !a.activo })}>
+                      {a.activo ? 'Desactivar' : 'Reactivar'}
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Dialog open={abierto} onOpenChange={setAbierto}>
+        <DialogContent>
+          <form onSubmit={guardarPeriodo} className="space-y-4">
             <DialogHeader>
-              <DialogTitle>
-                {editingProgram ? 'Editar Programa LEIP' : 'Nuevo Programa LEIP'}
-              </DialogTitle>
+              <DialogTitle>{editando ? 'Editar periodo' : 'Nuevo periodo'}</DialogTitle>
               <DialogDescription>
-                {editingProgram
-                  ? 'Modifica los datos del programa LEIP'
-                  : 'Completa los datos para crear un nuevo programa LEIP'}
+                Al crear un periodo se copian los asesores activos del más reciente.
               </DialogDescription>
             </DialogHeader>
-
-            <div className="grid gap-4 py-4">
-              {/* Nombre */}
+            <div className="grid gap-2">
+              <Label htmlFor="nombre">Nombre</Label>
+              <Input id="nombre" value={form.nombre}
+                onChange={e => setForm({ ...form, nombre: e.target.value })} />
+            </div>
+            <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
-                <Label htmlFor="name">
-                  Nombre del Programa <span className="text-red-500">*</span>
-                </Label>
-                <Input
-                  id="name"
-                  value={formData.name}
-                  onChange={(e) =>
-                    setFormData({ ...formData, name: e.target.value })
-                  }
-                  placeholder="Ej: LEIP Preescolar"
-                  className={errors.name ? 'border-red-500' : ''}
-                />
-                {errors.name && (
-                  <p className="text-sm text-red-500">{errors.name}</p>
-                )}
+                <Label htmlFor="inicio">Inicio</Label>
+                <Input id="inicio" type="date" value={form.fecha_inicio}
+                  onChange={e => setForm({ ...form, fecha_inicio: e.target.value })} />
               </div>
-
-              {/* Sede */}
               <div className="grid gap-2">
-                <Label htmlFor="sede">
-                  Sede <span className="text-red-500">*</span>
-                </Label>
-                <Select
-                  value={formData.sede_id}
-                  onValueChange={(value) =>
-                    setFormData({ ...formData, sede_id: value })
-                  }
-                >
-                  <SelectTrigger className={errors.sede_id ? 'border-red-500' : ''}>
-                    <SelectValue placeholder="Selecciona la sede" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {sedes.map((sede) => (
-                      <SelectItem key={sede.id} value={sede.id}>
-                        {sede.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {errors.sede_id && (
-                  <p className="text-sm text-red-500">{errors.sede_id}</p>
-                )}
-              </div>
-
-              {/* Coordinador */}
-              <div className="grid gap-2">
-                <Label htmlFor="coordinator">
-                  Coordinador <span className="text-red-500">*</span>
-                </Label>
-                <Select
-                  value={formData.coordinator_id}
-                  onValueChange={(value) =>
-                    setFormData({ ...formData, coordinator_id: value })
-                  }
-                >
-                  <SelectTrigger
-                    className={errors.coordinator_id ? 'border-red-500' : ''}
-                  >
-                    <SelectValue placeholder="Selecciona el coordinador" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {teachers.map((teacher) => (
-                      <SelectItem key={teacher.id} value={teacher.id}>
-                        {teacher.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {errors.coordinator_id && (
-                  <p className="text-sm text-red-500">{errors.coordinator_id}</p>
-                )}
+                <Label htmlFor="fin">Fin</Label>
+                <Input id="fin" type="date" value={form.fecha_fin}
+                  onChange={e => setForm({ ...form, fecha_fin: e.target.value })} />
               </div>
             </div>
-
             <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={closeModal}
-                disabled={submitting}
-              >
-                Cancelar
-              </Button>
-              <Button type="submit" disabled={submitting}>
-                {submitting
-                  ? 'Guardando...'
-                  : editingProgram
-                  ? 'Actualizar'
-                  : 'Crear Programa'}
-              </Button>
+              <Button type="button" variant="outline" onClick={() => setAbierto(false)}>Cancelar</Button>
+              <Button type="submit" disabled={ocupado}>Guardar</Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
-
-      {/* Modal de Gestión de Maestros */}
-      {managingProgram && (
-        <ManageTeachersModal
-          isOpen={isManageTeachersModalOpen}
-          onClose={closeManageTeachersModal}
-          programId={managingProgram.id}
-          programName={managingProgram.name}
-          onUpdate={handleTeachersUpdate}
-          isLeipProgram={true}
-        />
-      )}
-
-      {/* Modal de Generación de Calendario Académico */}
-      {calendarioProgram && (
-        <CalendarioAcademicoModal
-          isOpen={isCalendarioModalOpen}
-          onClose={closeCalendarioModal}
-          programId={calendarioProgram.id}
-          programName={calendarioProgram.name}
-          isLeipProgram={true}
-        />
-      )}
-
-      {/* Diálogo de Confirmación de Eliminación */}
-      <AlertDialog open={isDeleteDialogOpen} onOpenChange={closeDeleteDialog}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>¿Estás seguro?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Esta acción no se puede deshacer. Se eliminará permanentemente el
-              programa <strong>{deletingProgram?.name}</strong>.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancelar</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDelete}
-              className="bg-red-600 hover:bg-red-700"
-            >
-              Eliminar
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </div>
   );
 }

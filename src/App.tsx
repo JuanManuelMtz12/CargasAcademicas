@@ -73,12 +73,10 @@ function App() {
             <Route path="programas/:programId/horarios" element={<ProgramaHorariosPage />} />
             
             {/* RUTAS DEL MÓDULO LEIP */}
-            {/* RUTAS DEL MÓDULO LEIP */}
-            <Route path="/grupos-leip" element={<GruposLeipPage />} />
               <Route path="programas-leip" element={<ProtectedRoute requireModule="programas-leip"><ProgramasLeipPage /></ProtectedRoute>} />
               <Route path="materias-leip" element={<ProtectedRoute requireModule="materias-leip"><MateriasLeipPage /></ProtectedRoute>} />
               <Route path="grupos-leip" element={<ProtectedRoute requireModule="grupos-leip"><GruposLeipPage /></ProtectedRoute>} /> 
-            <Route path="programas-leip/:programId/horarios" element={<ProtectedRoute requireModule="programas-leip"><LeipHorariosPage /></ProtectedRoute>} />
+            <Route path="leip-horarios" element={<ProtectedRoute requireModule="programas-leip"><LeipHorariosPage /></ProtectedRoute>} />
             
             <Route path="maestrias-sabado" element={<ProtectedRoute requireModule="maestrias-sabado"><MaestriasSabatinasPage /></ProtectedRoute>} />
             <Route path="maestrias-sabado/:id/horarios" element={<ProtectedRoute requireModule="maestrias-sabado"><MaestriaSabadoSchedulePage /></ProtectedRoute>} />
@@ -158,15 +156,6 @@ function App() {
                 </ProtectedRoute>
               }
             />
-
-            <Route
-  path="usuarios"
-  element={
-    <ProtectedRoute requireAdmin>
-      <UsuariosPageV2 />
-    </ProtectedRoute>
-  }
-/>
 
 <Route
   path="historial-sesiones"
