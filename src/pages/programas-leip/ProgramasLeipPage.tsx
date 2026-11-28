@@ -26,7 +26,6 @@ const FORM_VACIO = { nombre: '', fecha_inicio: '', fecha_fin: '' };
 type Rol = 'docente' | 'coordinador';
 const rolDe = (a: LeipAsesorZona): Rol =>
   ((a as LeipAsesorZona & { rol?: string }).rol as Rol) || 'docente';
-const MAX_DOCENTES_POR_SEDE = 2;
 
 export default function ProgramasLeipPage() {
   const [periodos, setPeriodos] = useState<LeipPeriodo[]>([]);
@@ -36,7 +35,6 @@ export default function ProgramasLeipPage() {
   const [teachers, setTeachers] = useState<Catalogo[]>([]);
   const [nuevoTeacher, setNuevoTeacher] = useState('');
   const [nuevaSede, setNuevaSede] = useState('');
-  const [nuevoRol, setNuevoRol] = useState<Rol>('docente');
   const [abierto, setAbierto] = useState(false);
   const [editando, setEditando] = useState<LeipPeriodo | null>(null);
   const [form, setForm] = useState(FORM_VACIO);
@@ -154,20 +152,14 @@ export default function ProgramasLeipPage() {
 
   const agregarAsesor = async () => {
     if (!periodoId || !nuevoTeacher || !nuevaSede) return;
-    const activosSede = asesores.filter(a => a.sede_id === nuevaSede && a.activo);
-    if (nuevoRol === 'coordinador' && activosSede.some(a => rolDe(a) === 'coordinador')) {
+    if (asesores.some(a => a.sede_id === nuevaSede && a.activo && rolDe(a) === 'coordinador')) {
       toast.error('Esa sede ya tiene un coordinador activo');
-      return;
-    }
-    if (nuevoRol === 'docente'
-      && activosSede.filter(a => rolDe(a) === 'docente').length >= MAX_DOCENTES_POR_SEDE) {
-      toast.error(`Cada sede tiene máximo ${MAX_DOCENTES_POR_SEDE} docentes activos`);
       return;
     }
     setOcupado(true);
     const { error } = await supabase.from('leip_asesor_periodo_zona').insert({
       periodo_id: periodoId, teacher_id: nuevoTeacher, sede_id: nuevaSede, activo: true,
-      rol: nuevoRol,
+      rol: 'coordinador',
     });
     setOcupado(false);
     if (error) {
@@ -181,6 +173,13 @@ export default function ProgramasLeipPage() {
   const cambiarAsesor = async (id: string, cambios: { activo?: boolean; sede_id?: string; rol?: Rol }) => {
     const { error } = await supabase.from('leip_asesor_periodo_zona').update(cambios).eq('id', id);
     if (error) toast.error(mensajeError(error, 'Error al actualizar asesor'));
+    await cargarAsesores(periodoId);
+  };
+
+  const quitarAsesor = async (id: string) => {
+    if (!window.confirm('¿Quitar a esta persona de la sede en este periodo?')) return;
+    const { error } = await supabase.from('leip_asesor_periodo_zona').delete().eq('id', id);
+    if (error) toast.error(mensajeError(error, 'Error al quitar'));
     await cargarAsesores(periodoId);
   };
 
@@ -254,9 +253,9 @@ export default function ProgramasLeipPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Coordinador y docentes por sede</CardTitle>
+          <CardTitle>Coordinador por sede</CardTitle>
           <CardDescription>
-            Cada sede tiene un coordinador responsable y hasta 2 docentes. Una persona solo puede estar en una sede por periodo.
+            Cada sede tiene un coordinador responsable por periodo. Los docentes que imparten las materias se eligen directamente en Asignaciones.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -268,7 +267,7 @@ export default function ProgramasLeipPage() {
               </SelectContent>
             </Select>
             <Select value={nuevoTeacher} onValueChange={setNuevoTeacher}>
-              <SelectTrigger className="w-72"><SelectValue placeholder="Docente" /></SelectTrigger>
+              <SelectTrigger className="w-72"><SelectValue placeholder="Coordinador" /></SelectTrigger>
               <SelectContent>
                 {disponibles.map(t => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
               </SelectContent>
@@ -277,13 +276,6 @@ export default function ProgramasLeipPage() {
               <SelectTrigger className="w-56"><SelectValue placeholder="Sede" /></SelectTrigger>
               <SelectContent>
                 {sedes.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            <Select value={nuevoRol} onValueChange={v => setNuevoRol(v as Rol)}>
-              <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="docente">Docente</SelectItem>
-                <SelectItem value="coordinador">Coordinador</SelectItem>
               </SelectContent>
             </Select>
             <Button onClick={agregarAsesor} disabled={ocupado || !periodoId || !nuevoTeacher || !nuevaSede}>
@@ -312,19 +304,19 @@ export default function ProgramasLeipPage() {
                     </Select>
                   </TableCell>
                   <TableCell>
-                    <Select value={rolDe(a)} onValueChange={v => cambiarAsesor(a.id, { rol: v as Rol })}>
-                      <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="docente">Docente</SelectItem>
-                        <SelectItem value="coordinador">Coordinador</SelectItem>
-                      </SelectContent>
-                    </Select>
+                    {rolDe(a) === 'coordinador' ? 'Coordinador' : 'Docente (ya no se usa aquí)'}
                   </TableCell>
                   <TableCell className="text-right">
-                    <Button variant="outline" size="sm"
-                      onClick={() => cambiarAsesor(a.id, { activo: !a.activo })}>
-                      {a.activo ? 'Desactivar' : 'Reactivar'}
-                    </Button>
+                    <div className="flex justify-end gap-2">
+                      <Button variant="outline" size="sm"
+                        onClick={() => cambiarAsesor(a.id, { activo: !a.activo })}>
+                        {a.activo ? 'Desactivar' : 'Reactivar'}
+                      </Button>
+                      <Button variant="outline" size="sm" title="Quitar de la sede"
+                        onClick={() => quitarAsesor(a.id)}>
+                        <Trash2 className="w-4 h-4 text-red-600" />
+                      </Button>
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}

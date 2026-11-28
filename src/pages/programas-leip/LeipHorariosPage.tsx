@@ -137,6 +137,7 @@ export default function LeipHorariosPage() {
   const [sedes, setSedes] = useState<Catalogo[]>([]);
   const [materias, setMaterias] = useState<LeipMateria[]>([]);
   const [grupos, setGrupos] = useState<LeipGrupo[]>([]);
+  const [docentes, setDocentes] = useState<Catalogo[]>([]);
   const [periodoId, setPeriodoId] = useState('');
   const [sedeId, setSedeId] = useState('');
   const [asignaciones, setAsignaciones] = useState<LeipAsignacion[]>([]);
@@ -153,13 +154,14 @@ export default function LeipHorariosPage() {
   // Catálogos
   useEffect(() => {
     (async () => {
-      const [p, s, m, g] = await Promise.all([
+      const [p, s, m, g, d] = await Promise.all([
         supabase.from('leip_periodos').select('*').order('fecha_inicio', { ascending: false }),
         supabase.from('sedes').select('id, name').order('name'),
         supabase.from('leip_materias').select('*').order('orden'),
         supabase.from('leip_grupos_catalogo').select('*').order('orden'),
+        supabase.from('teachers').select('id, name').order('name'),
       ]);
-      const error = p.error || s.error || m.error || g.error;
+      const error = p.error || s.error || m.error || g.error || d.error;
       if (error) {
         toast.error(mensajeError(error, 'Error al cargar catálogos'));
         return;
@@ -169,6 +171,7 @@ export default function LeipHorariosPage() {
       setSedes((s.data || []) as Catalogo[]);
       setMaterias((m.data || []) as LeipMateria[]);
       setGrupos((g.data || []) as LeipGrupo[]);
+      setDocentes((d.data || []) as Catalogo[]);
       const pedido = lista.find(x => x.id === params.get('periodo'));
       setPeriodoId((pedido || lista.find(x => x.activo) || lista[0])?.id || '');
     })();
@@ -342,11 +345,9 @@ export default function LeipHorariosPage() {
     name: `[${m.modulo_numero}] ${m.nombre}`,
   }));
 
-  // Solo los docentes de la sede dan clase; el coordinador se muestra aparte
+  // El coordinador se muestra aparte; los docentes salen de toda la tabla de docentes
   const coordinador = asesores.find(a => rolDe(a) === 'coordinador')?.teacher?.name;
-  const opcionesAsesor: Catalogo[] = asesores
-    .filter(a => rolDe(a) !== 'coordinador')
-    .flatMap(a => (a.teacher ? [a.teacher] : []));
+  const opcionesAsesor: Catalogo[] = [...docentes];
   // Conserva al asesor ya asignado aunque ya no esté activo en la zona
   if (editando?.teacher && !opcionesAsesor.some(t => t.id === editando.teacher_id)) {
     opcionesAsesor.push(editando.teacher);
@@ -524,7 +525,7 @@ export default function LeipHorariosPage() {
               </Select>
             </div>
             <div className="grid gap-2">
-              <Label>Docente de la sede</Label>
+              <Label>Docente</Label>
               <Buscable
                 value={form.teacher_id}
                 onChange={id => setForm({ ...form, teacher_id: id })}
