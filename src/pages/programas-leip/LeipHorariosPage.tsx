@@ -44,9 +44,20 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Plus, Edit, Trash2, ArrowLeft, Calendar, Layers, TableProperties } from 'lucide-react';
+import {
+  Plus,
+  Edit,
+  Trash2,
+  ArrowLeft,
+  Calendar,
+  Layers,
+  TableProperties,
+  FileText,
+  FileDown,
+} from 'lucide-react';
 import { generateLeipPeriodoCalendario } from '@/utils/leipCalendario';
 import { downloadTeacherSchedulePDF, TeacherScheduleRow } from '@/utils/teacherSchedulePDF';
+import { generarOficioLeipDocente, generarOficiosLeipZip } from '@/utils/leipOficioPDF';
 
 // Modelo nuevo de LEIP: una asignación = periodo + sede + módulo + grupo (+ docente y horario).
 // Los grupos son letras compartidas por todas las sedes; los módulos van del I al XVI.
@@ -98,8 +109,8 @@ interface FormData {
   sede_id: string;
   materia_id: string;
   grupo_id: string;
-  teacher_id: string; // 'none' = sin asesor
-  hora_inicio: string; // 'none' = sin horario
+  teacher_id: string;
+  hora_inicio: string;
   hora_fin: string;
   confirmada: boolean;
 }
@@ -114,8 +125,8 @@ const EMPTY_FORM: FormData = {
   confirmada: false,
 };
 
-const HORAS_INICIO = Array.from({ length: 14 }, (_, i) => i + 7); // 7 a 20
-const HORAS_FIN = Array.from({ length: 14 }, (_, i) => i + 8); // 8 a 21
+const HORAS_INICIO = Array.from({ length: 14 }, (_, i) => i + 7);
+const HORAS_FIN = Array.from({ length: 14 }, (_, i) => i + 8);
 
 const formatFecha = (fecha: string) =>
   new Date(fecha + 'T00:00:00').toLocaleDateString('es-MX', {
@@ -132,9 +143,9 @@ export default function HorariosLeipPage() {
   const [materias, setMaterias] = useState<Materia[]>([]);
   const [grupos, setGrupos] = useState<Grupo[]>([]);
   const [teachers, setTeachers] = useState<Record<string, string>>({});
-  const [asesores, setAsesores] = useState<Asesor[]>([]); // asesores coordinadores por sede y periodo
-  const [vinculados, setVinculados] = useState<string[]>([]); // docentes vinculados al programa LEIP
-  const [verTodos, setVerTodos] = useState(false); // mostrar toda la tabla de docentes
+  const [asesores, setAsesores] = useState<Asesor[]>([]);
+  const [vinculados, setVinculados] = useState<string[]>([]);
+  const [verTodos, setVerTodos] = useState(false);
   const [asignaciones, setAsignaciones] = useState<Asignacion[]>([]);
 
   const [loading, setLoading] = useState(true);
@@ -181,8 +192,6 @@ export default function HorariosLeipPage() {
       ]);
       for (const r of [per, sed, mat, gru, tea, vin]) if (r.error) throw r.error;
 
-      // Docentes vinculados con "Gestionar Maestros" del programa LEIP (tabla `programs`).
-      // Se busca el programa por tipo o nombre, para no depender de un ID fijo.
       const { data: progs, error: progsError } = await supabase
         .from('programs')
         .select('id')
@@ -204,7 +213,6 @@ export default function HorariosLeipPage() {
       setMaterias(mat.data || []);
       setGrupos(gru.data || []);
       setTeachers(Object.fromEntries((tea.data || []).map((t: any) => [t.id, t.name])));
-      // Docentes vinculados desde cualquiera de las dos pantallas, sin repetir
       setVinculados([
         ...new Set(
           [...(vin.data || []), ...vinProg].map((v: any) => v.teacher_id as string)
@@ -247,7 +255,6 @@ export default function HorariosLeipPage() {
   const materiaOf = (id: string) => materias.find((m) => m.id === id);
   const grupoOf = (id: string) => grupos.find((g) => g.id === id);
 
-  // Docentes vinculados al programa LEIP (más el actual, si se está editando)
   const docentesOpciones = (incluir?: string | null) => {
     const ids = new Set(verTodos ? Object.keys(teachers) : vinculados);
     if (incluir) ids.add(incluir);
@@ -256,13 +263,11 @@ export default function HorariosLeipPage() {
       .sort((a, b) => a.name.localeCompare(b.name, 'es'));
   };
 
-  // Asesores coordinadores de una sede en el periodo (solo informativo)
   const asesoresDeSede = (sedeId: string) =>
     [...new Set(asesores.filter((a) => a.sede_id === sedeId && a.activo !== false).map((a) => a.teacher_id))]
       .map((id) => teachers[id] || 'Sin nombre')
       .sort((a, b) => a.localeCompare(b, 'es'));
 
-  // "definir pendiente" es un marcador: puede repetirse en el mismo horario
   const esPendiente = (id: string | null) =>
     !!id && (teachers[id] || '').trim().toLowerCase() === 'definir pendiente';
 
@@ -325,7 +330,6 @@ export default function HorariosLeipPage() {
     );
     if (repetida) return 'Ya existe esa asignación para este periodo, sede, módulo y grupo';
 
-    // Un docente no puede estar en dos lugares a la vez el mismo sábado
     if (form.teacher_id !== 'none' && !esPendiente(form.teacher_id) && inicio !== null && fin !== null) {
       const choque = asignaciones.find(
         (a) =>
@@ -368,7 +372,6 @@ export default function HorariosLeipPage() {
         confirmada: form.confirmada,
       };
 
-      // Al editar se actualiza la misma fila: no se borra nada antes de guardar
       const { error } = editing
         ? await supabase.from('leip_asignaciones').update(payload).eq('id', editing.id)
         : await supabase.from('leip_asignaciones').insert([payload]);
@@ -408,7 +411,6 @@ export default function HorariosLeipPage() {
 
   // ── Descargas ───────────────────────────────────────────────────────────────
 
-  // Calendario académico del periodo elegido (PDF, por sede)
   const handleCalendario = async () => {
     if (!periodoId) return;
     setGenerando(true);
@@ -423,7 +425,6 @@ export default function HorariosLeipPage() {
     }
   };
 
-  // Horario del docente (PDF) con todas sus sedes del periodo
   const handleHorarioDocente = async (teacherId: string) => {
     const propias = asignaciones.filter(
       (a) => a.teacher_id === teacherId && a.hora_inicio != null && a.hora_fin != null
@@ -474,6 +475,39 @@ export default function HorariosLeipPage() {
     } catch (error: any) {
       console.error('Error generando horario del docente:', error);
       toast.error('Error al generar el horario del docente');
+    }
+  };
+
+  // Oficio LEIP por docente (PDF)
+  const handleOficioDocente = async (teacherId: string) => {
+    if (!periodoId) {
+      toast.error('Selecciona un periodo primero');
+      return;
+    }
+    try {
+      await generarOficioLeipDocente(teacherId, periodoId);
+      toast.success('Oficio descargado');
+    } catch (error: any) {
+      console.error('Error generando oficio LEIP:', error);
+      toast.error(error.message || 'Error al generar el oficio');
+    }
+  };
+
+  // ZIP con los oficios de todos los docentes del periodo
+  const handleOficiosTodos = async () => {
+    if (!periodoId) {
+      toast.error('Selecciona un periodo primero');
+      return;
+    }
+    setGenerando(true);
+    try {
+      const { total } = await generarOficiosLeipZip(periodoId);
+      toast.success(`${total} oficios descargados`);
+    } catch (error: any) {
+      console.error('Error generando oficios (ZIP):', error);
+      toast.error(error.message || 'Error al generar los oficios');
+    } finally {
+      setGenerando(false);
     }
   };
 
@@ -608,6 +642,16 @@ export default function HorariosLeipPage() {
           >
             <Calendar className="h-4 w-4" />
             {generando ? 'Generando...' : 'Calendario'}
+          </Button>
+          <Button
+            variant="outline"
+            onClick={handleOficiosTodos}
+            disabled={!periodoId || generando}
+            className="gap-2 text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50"
+            title="Descargar un ZIP con el oficio de cada docente del periodo"
+          >
+            <FileDown className="h-4 w-4" />
+            {generando ? 'Generando...' : 'Oficios (ZIP)'}
           </Button>
           <Button variant="outline" onClick={openBulk} disabled={!periodoId} className="gap-2">
             <Layers className="h-4 w-4" />
@@ -785,6 +829,17 @@ export default function HorariosLeipPage() {
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex justify-end gap-1">
+                            {a.teacher_id && !esPendiente(a.teacher_id) && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleOficioDocente(a.teacher_id as string)}
+                                title="Descargar oficio de asignación (PDF)"
+                                className="text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"
+                              >
+                                <FileText className="h-3 w-3" />
+                              </Button>
+                            )}
                             {a.teacher_id && !esPendiente(a.teacher_id) && (
                               <Button
                                 variant="outline"
