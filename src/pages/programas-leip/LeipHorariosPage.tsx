@@ -1,566 +1,1119 @@
-import { useEffect, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { supabase } from '@/lib/supabase';
 import { toast } from 'sonner';
 import {
-  Catalogo, LeipAsesorZona, LeipAsignacion, LeipGrupo, LeipMateria, LeipPeriodo, mensajeError,
-} from '@/lib/leip';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
 import {
-  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
 } from '@/components/ui/dialog';
 import {
-  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
 } from '@/components/ui/table';
+import { Button } from '@/components/ui/button';
+import { Label } from '@/components/ui/label';
 import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
 } from '@/components/ui/select';
 import {
-  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
-  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Plus, Edit, Trash2, ArrowLeft, Search, X, ChevronsUpDown, Check } from 'lucide-react';
+import { Plus, Edit, Trash2, ArrowLeft, Calendar, Layers, TableProperties } from 'lucide-react';
+import { generateLeipPeriodoCalendario } from '@/utils/leipCalendario';
+import { downloadTeacherSchedulePDF, TeacherScheduleRow } from '@/utils/teacherSchedulePDF';
 
-const NINGUNO = 'none';
-const rolDe = (a: LeipAsesorZona) =>
-  (a as LeipAsesorZona & { rol?: string }).rol || 'docente';
-const HORAS = Array.from({ length: 15 }, (_, i) => i + 7); // 7 a 21
-const FORM_VACIO = {
-  materia_id: '', grupo_id: '', teacher_id: NINGUNO,
-  hora_inicio: NINGUNO, hora_fin: NINGUNO, confirmada: false,
+// Modelo nuevo de LEIP: una asignación = periodo + sede + módulo + grupo (+ docente y horario).
+// Los grupos son letras compartidas por todas las sedes; los módulos van del I al XVI.
+// LEIP es sabatino, así que el día siempre es Sábado.
+
+const DIA = 'Sábado';
+const PROGRAMA_NOMBRE = 'LICENCIATURA EN EDUCACIÓN E INNOVACIÓN PEDAGÓGICA';
+
+interface Periodo {
+  id: string;
+  nombre: string;
+  fecha_inicio: string;
+  fecha_fin: string;
+  activo: boolean | null;
+}
+interface Sede {
+  id: string;
+  name: string;
+}
+interface Materia {
+  id: string;
+  nombre: string;
+  modulo_numero: string;
+  orden: number;
+}
+interface Grupo {
+  id: string;
+  letra: string;
+  orden: number;
+}
+interface Asesor {
+  teacher_id: string;
+  sede_id: string;
+  activo: boolean | null;
+}
+interface Asignacion {
+  id: string;
+  periodo_id: string;
+  sede_id: string;
+  materia_id: string;
+  grupo_id: string;
+  teacher_id: string | null;
+  confirmada: boolean | null;
+  dia: string;
+  hora_inicio: number | null;
+  hora_fin: number | null;
+}
+interface FormData {
+  sede_id: string;
+  materia_id: string;
+  grupo_id: string;
+  teacher_id: string; // 'none' = sin asesor
+  hora_inicio: string; // 'none' = sin horario
+  hora_fin: string;
+  confirmada: boolean;
+}
+
+const EMPTY_FORM: FormData = {
+  sede_id: '',
+  materia_id: '',
+  grupo_id: '',
+  teacher_id: 'none',
+  hora_inicio: 'none',
+  hora_fin: 'none',
+  confirmada: false,
 };
 
-// Quita acentos y mayúsculas para que "jose" encuentre "José"
-const normalizar = (s: string) =>
-  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const HORAS_INICIO = Array.from({ length: 14 }, (_, i) => i + 7); // 7 a 20
+const HORAS_FIN = Array.from({ length: 14 }, (_, i) => i + 8); // 8 a 21
 
-// ── Selector con búsqueda escrita ────────────────────────────────────────────
-interface BuscableProps {
-  value: string;
-  onChange: (id: string) => void;
-  opciones: Catalogo[];
-  placeholder: string;
-  className?: string;
-  disabled?: boolean;
-}
-
-function Buscable({ value, onChange, opciones, placeholder, className = '', disabled }: BuscableProps) {
-  const [abierto, setAbierto] = useState(false);
-  const [texto, setTexto] = useState('');
-  const raiz = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!abierto) return;
-    const cerrar = (e: MouseEvent) => {
-      if (!raiz.current?.contains(e.target as Node)) setAbierto(false);
-    };
-    document.addEventListener('mousedown', cerrar);
-    return () => document.removeEventListener('mousedown', cerrar);
-  }, [abierto]);
-
-  const terminos = normalizar(texto.trim()).split(/\s+/).filter(Boolean);
-  const filtradas = opciones.filter(o => {
-    const n = normalizar(o.name);
-    return terminos.every(t => n.includes(t));
+const formatFecha = (fecha: string) =>
+  new Date(fecha + 'T00:00:00').toLocaleDateString('es-MX', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
   });
 
-  const elegir = (id: string) => {
-    onChange(id);
-    setAbierto(false);
-    setTexto('');
-  };
-
-  const seleccionada = opciones.find(o => o.id === value);
-
-  return (
-    <div ref={raiz} className={`relative ${className}`}>
-      <Button
-        type="button"
-        variant="outline"
-        disabled={disabled}
-        onClick={() => setAbierto(a => !a)}
-        className="w-full justify-between font-normal"
-      >
-        <span className={`truncate ${seleccionada ? '' : 'text-gray-500'}`}>
-          {seleccionada?.name || placeholder}
-        </span>
-        <ChevronsUpDown className="h-4 w-4 opacity-50 shrink-0" />
-      </Button>
-
-      {abierto && (
-        <div className="absolute z-50 mt-1 w-full min-w-[16rem] rounded-md border bg-white dark:bg-slate-800 dark:border-slate-700 shadow-lg">
-          <div className="p-2 border-b dark:border-slate-700">
-            <Input
-              autoFocus
-              value={texto}
-              onChange={e => setTexto(e.target.value)}
-              placeholder="Escribe para buscar..."
-              onKeyDown={e => {
-                if (e.key === 'Enter') {
-                  e.preventDefault(); // evita enviar el formulario
-                  if (filtradas[0]) elegir(filtradas[0].id);
-                }
-              }}
-            />
-          </div>
-          <div className="max-h-60 overflow-y-auto py-1">
-            {filtradas.length === 0 ? (
-              <p className="px-3 py-2 text-sm text-gray-500">Sin resultados</p>
-            ) : (
-              filtradas.map(o => (
-                <button
-                  key={o.id}
-                  type="button"
-                  onClick={() => elegir(o.id)}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-slate-700"
-                >
-                  <Check className={`h-4 w-4 shrink-0 ${o.id === value ? 'opacity-100' : 'opacity-0'}`} />
-                  <span>{o.name}</span>
-                </button>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-export default function LeipHorariosPage() {
+export default function HorariosLeipPage() {
   const navigate = useNavigate();
-  const [params] = useSearchParams();
 
-  const [periodos, setPeriodos] = useState<LeipPeriodo[]>([]);
-  const [sedes, setSedes] = useState<Catalogo[]>([]);
-  const [materias, setMaterias] = useState<LeipMateria[]>([]);
-  const [grupos, setGrupos] = useState<LeipGrupo[]>([]);
-  const [docentes, setDocentes] = useState<Catalogo[]>([]);
+  const [periodos, setPeriodos] = useState<Periodo[]>([]);
+  const [sedes, setSedes] = useState<Sede[]>([]);
+  const [materias, setMaterias] = useState<Materia[]>([]);
+  const [grupos, setGrupos] = useState<Grupo[]>([]);
+  const [teachers, setTeachers] = useState<Record<string, string>>({});
+  const [asesores, setAsesores] = useState<Asesor[]>([]); // asesores coordinadores por sede y periodo
+  const [vinculados, setVinculados] = useState<string[]>([]); // docentes vinculados al programa LEIP
+  const [verTodos, setVerTodos] = useState(false); // mostrar toda la tabla de docentes
+  const [asignaciones, setAsignaciones] = useState<Asignacion[]>([]);
+
+  const [loading, setLoading] = useState(true);
   const [periodoId, setPeriodoId] = useState('');
-  const [sedeId, setSedeId] = useState('');
-  const [asignaciones, setAsignaciones] = useState<LeipAsignacion[]>([]);
-  const [asesores, setAsesores] = useState<LeipAsesorZona[]>([]);
-  const [cargando, setCargando] = useState(false);
-  const [abierto, setAbierto] = useState(false);
-  const [editando, setEditando] = useState<LeipAsignacion | null>(null);
-  const [eliminando, setEliminando] = useState<LeipAsignacion | null>(null);
-  const [form, setForm] = useState(FORM_VACIO);
-  const [guardando, setGuardando] = useState(false);
-  const [busqueda, setBusqueda] = useState('');
-  const solicitud = useRef(0);
 
-  // Catálogos
+  const [fSede, setFSede] = useState('all');
+  const [fMateria, setFMateria] = useState('all');
+  const [fGrupo, setFGrupo] = useState('all');
+  const [fAsesor, setFAsesor] = useState('all');
+
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editing, setEditing] = useState<Asignacion | null>(null);
+  const [form, setForm] = useState<FormData>(EMPTY_FORM);
+  const [submitting, setSubmitting] = useState(false);
+  const [generando, setGenerando] = useState(false);
+
+  const [deleting, setDeleting] = useState<Asignacion | null>(null);
+
+  const [isBulkOpen, setIsBulkOpen] = useState(false);
+  const [bulkMateria, setBulkMateria] = useState('');
+  const [bulkGrupo, setBulkGrupo] = useState('');
+  const [bulkSedes, setBulkSedes] = useState<Set<string>>(new Set());
+
+  // ── Carga de datos ──────────────────────────────────────────────────────────
+
   useEffect(() => {
-    (async () => {
-      const [p, s, m, g, d] = await Promise.all([
-        supabase.from('leip_periodos').select('*').order('fecha_inicio', { ascending: false }),
-        supabase.from('sedes').select('id, name').order('name'),
-        supabase.from('leip_materias').select('*').order('orden'),
-        supabase.from('leip_grupos_catalogo').select('*').order('orden'),
-        supabase.from('teachers').select('id, name').order('name'),
-      ]);
-      const error = p.error || s.error || m.error || g.error || d.error;
-      if (error) {
-        toast.error(mensajeError(error, 'Error al cargar catálogos'));
-        return;
-      }
-      const lista = (p.data || []) as LeipPeriodo[];
-      setPeriodos(lista);
-      setSedes((s.data || []) as Catalogo[]);
-      setMaterias((m.data || []) as LeipMateria[]);
-      setGrupos((g.data || []) as LeipGrupo[]);
-      setDocentes((d.data || []) as Catalogo[]);
-      const pedido = lista.find(x => x.id === params.get('periodo'));
-      setPeriodoId((pedido || lista.find(x => x.activo) || lista[0])?.id || '');
-    })();
+    loadBase();
   }, []);
 
-  const cargar = async () => {
-    const turno = ++solicitud.current;
-    setAsignaciones([]);
-    setAsesores([]);
-    if (!periodoId || !sedeId) {
-      setCargando(false);
-      return;
-    }
-    setCargando(true);
-    const [a, z] = await Promise.all([
-      supabase
-        .from('leip_asignaciones')
-        .select(`*,
-          materia:leip_materias(id, nombre, modulo_numero, orden),
-          grupo:leip_grupos_catalogo(id, letra, orden),
-          teacher:teachers(id, name)`)
-        .eq('periodo_id', periodoId)
-        .eq('sede_id', sedeId),
-      supabase
-        .from('leip_asesor_periodo_zona')
-        .select('*, teacher:teachers(id, name)')
-        .eq('periodo_id', periodoId)
-        .eq('sede_id', sedeId)
-        .eq('activo', true),
-    ]);
-    if (turno !== solicitud.current) return; // cambió el filtro
-    const error = a.error || z.error;
-    if (error) toast.error(mensajeError(error, 'Error al cargar asignaciones'));
-    else {
-      setAsignaciones((a.data || []) as unknown as LeipAsignacion[]);
-      setAsesores((z.data || []) as unknown as LeipAsesorZona[]);
-    }
-    setCargando(false);
-  };
+  useEffect(() => {
+    if (periodoId) loadPeriodo(periodoId);
+  }, [periodoId]);
 
-  useEffect(() => { cargar(); }, [periodoId, sedeId]);
-
-  // Al cambiar de sede o periodo se limpia la búsqueda de la tabla
-  useEffect(() => { setBusqueda(''); }, [periodoId, sedeId]);
-
-  const abrir = (a?: LeipAsignacion) => {
-    setEditando(a || null);
-    setForm(a ? {
-      materia_id: a.materia_id || '',
-      grupo_id: a.grupo_id || '',
-      teacher_id: a.teacher_id || NINGUNO,
-      hora_inicio: a.hora_inicio?.toString() || NINGUNO,
-      hora_fin: a.hora_fin?.toString() || NINGUNO,
-      confirmada: !!a.confirmada,
-    } : FORM_VACIO);
-    setAbierto(true);
-  };
-
-  const guardar = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const teacherId = form.teacher_id === NINGUNO ? null : form.teacher_id;
-    const inicio = form.hora_inicio === NINGUNO ? null : Number(form.hora_inicio);
-    const fin = form.hora_fin === NINGUNO ? null : Number(form.hora_fin);
-
-    if (!periodoId || !sedeId || !form.materia_id || !form.grupo_id) {
-      toast.error('Selecciona materia y grupo');
-      return;
-    }
-    if ((inicio === null) !== (fin === null)) {
-      toast.error('Indica ambas horas o deja las dos sin definir');
-      return;
-    }
-    if (inicio !== null && fin !== null && inicio >= fin) {
-      toast.error('La hora de inicio debe ser menor a la de fin');
-      return;
-    }
-    if (form.confirmada && (!teacherId || inicio === null)) {
-      toast.error('Para confirmar se requiere docente y horario');
-      return;
-    }
-
-    setGuardando(true);
+  const loadBase = async () => {
+    setLoading(true);
     try {
-      // Traslape del asesor en el mismo periodo y día, en cualquier sede
-      if (teacherId && inicio !== null && fin !== null) {
-        let consulta = supabase
-          .from('leip_asignaciones')
-          .select('id')
-          .eq('periodo_id', periodoId)
-          .eq('teacher_id', teacherId)
-          .eq('dia', 'Sábado')
-          .lt('hora_inicio', fin)
-          .gt('hora_fin', inicio);
-        if (editando) consulta = consulta.neq('id', editando.id);
-        const { data, error } = await consulta;
-        if (error) throw error;
-        if (data && data.length > 0) {
-          toast.error('El docente ya tiene una asignación LEIP en ese horario');
-          return;
-        }
+      const [per, sed, mat, gru, tea, vin] = await Promise.all([
+        supabase.from('leip_periodos').select('*').order('fecha_inicio', { ascending: false }),
+        supabase.from('sedes').select('id, name').order('name'),
+        supabase.from('leip_materias').select('id, nombre, modulo_numero, orden').order('orden'),
+        supabase.from('leip_grupos_catalogo').select('id, letra, orden').order('orden'),
+        supabase.from('teachers').select('id, name'),
+        supabase.from('teacher_leip_program').select('teacher_id'),
+      ]);
+      for (const r of [per, sed, mat, gru, tea, vin]) if (r.error) throw r.error;
+
+      // Docentes vinculados con "Gestionar Maestros" del programa LEIP (tabla `programs`).
+      // Se busca el programa por tipo o nombre, para no depender de un ID fijo.
+      const { data: progs, error: progsError } = await supabase
+        .from('programs')
+        .select('id')
+        .or('type.eq.LEIP,name.ilike.*INNOVACI*PEDAG*');
+      if (progsError) throw progsError;
+      const progIds = (progs || []).map((p: any) => p.id as string);
+      let vinProg: { teacher_id: string }[] = [];
+      if (progIds.length > 0) {
+        const { data: tp, error: tpError } = await supabase
+          .from('teacher_program')
+          .select('teacher_id')
+          .in('program_id', progIds);
+        if (tpError) throw tpError;
+        vinProg = tp || [];
       }
 
-      const datos = {
+      setPeriodos(per.data || []);
+      setSedes(sed.data || []);
+      setMaterias(mat.data || []);
+      setGrupos(gru.data || []);
+      setTeachers(Object.fromEntries((tea.data || []).map((t: any) => [t.id, t.name])));
+      // Docentes vinculados desde cualquiera de las dos pantallas, sin repetir
+      setVinculados([
+        ...new Set(
+          [...(vin.data || []), ...vinProg].map((v: any) => v.teacher_id as string)
+        ),
+      ]);
+
+      const lista = (per.data || []) as Periodo[];
+      const activo = lista.find((p) => p.activo) || lista[0];
+      if (activo) setPeriodoId(activo.id);
+    } catch (error) {
+      console.error('Error loading base data:', error);
+      toast.error('Error al cargar los datos');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadPeriodo = async (id: string) => {
+    try {
+      const [ase, asi] = await Promise.all([
+        supabase
+          .from('leip_asesor_periodo_zona')
+          .select('teacher_id, sede_id, activo')
+          .eq('periodo_id', id),
+        supabase.from('leip_asignaciones').select('*').eq('periodo_id', id),
+      ]);
+      if (ase.error) throw ase.error;
+      if (asi.error) throw asi.error;
+      setAsesores((ase.data || []) as Asesor[]);
+      setAsignaciones((asi.data || []) as Asignacion[]);
+    } catch (error) {
+      console.error('Error loading periodo:', error);
+      toast.error('Error al cargar las asignaciones del periodo');
+    }
+  };
+
+  // ── Utilidades ──────────────────────────────────────────────────────────────
+
+  const sedeName = (id: string) => sedes.find((s) => s.id === id)?.name || '-';
+  const materiaOf = (id: string) => materias.find((m) => m.id === id);
+  const grupoOf = (id: string) => grupos.find((g) => g.id === id);
+
+  // Docentes vinculados al programa LEIP (más el actual, si se está editando)
+  const docentesOpciones = (incluir?: string | null) => {
+    const ids = new Set(verTodos ? Object.keys(teachers) : vinculados);
+    if (incluir) ids.add(incluir);
+    return [...ids]
+      .map((id) => ({ id, name: teachers[id] || 'Sin nombre' }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  };
+
+  // Asesores coordinadores de una sede en el periodo (solo informativo)
+  const asesoresDeSede = (sedeId: string) =>
+    [...new Set(asesores.filter((a) => a.sede_id === sedeId && a.activo !== false).map((a) => a.teacher_id))]
+      .map((id) => teachers[id] || 'Sin nombre')
+      .sort((a, b) => a.localeCompare(b, 'es'));
+
+  // "definir pendiente" es un marcador: puede repetirse en el mismo horario
+  const esPendiente = (id: string | null) =>
+    !!id && (teachers[id] || '').trim().toLowerCase() === 'definir pendiente';
+
+  const periodoActual = periodos.find((p) => p.id === periodoId);
+
+  // ── Modal de asignación ─────────────────────────────────────────────────────
+
+  const openCreate = () => {
+    setEditing(null);
+    setForm({
+      ...EMPTY_FORM,
+      sede_id: fSede !== 'all' ? fSede : '',
+      materia_id: fMateria !== 'all' ? fMateria : '',
+      grupo_id: fGrupo !== 'all' ? fGrupo : '',
+    });
+    setIsModalOpen(true);
+  };
+
+  const openEdit = (a: Asignacion) => {
+    setEditing(a);
+    setForm({
+      sede_id: a.sede_id,
+      materia_id: a.materia_id,
+      grupo_id: a.grupo_id,
+      teacher_id: a.teacher_id || 'none',
+      hora_inicio: a.hora_inicio != null ? String(a.hora_inicio) : 'none',
+      hora_fin: a.hora_fin != null ? String(a.hora_fin) : 'none',
+      confirmada: !!a.confirmada,
+    });
+    setIsModalOpen(true);
+  };
+
+  const closeModal = () => {
+    setIsModalOpen(false);
+    setEditing(null);
+    setForm(EMPTY_FORM);
+  };
+
+  const validar = (): string | null => {
+    if (!form.sede_id || !form.materia_id || !form.grupo_id) {
+      return 'Elige sede, módulo y grupo';
+    }
+
+    const conInicio = form.hora_inicio !== 'none';
+    const conFin = form.hora_fin !== 'none';
+    if (conInicio !== conFin) return 'Indica la hora de inicio y la de fin, o deja ambas vacías';
+
+    const inicio = conInicio ? Number(form.hora_inicio) : null;
+    const fin = conFin ? Number(form.hora_fin) : null;
+    if (inicio !== null && fin !== null && inicio >= fin) {
+      return 'La hora de inicio debe ser menor a la de fin';
+    }
+
+    const repetida = asignaciones.some(
+      (a) =>
+        a.id !== editing?.id &&
+        a.sede_id === form.sede_id &&
+        a.materia_id === form.materia_id &&
+        a.grupo_id === form.grupo_id
+    );
+    if (repetida) return 'Ya existe esa asignación para este periodo, sede, módulo y grupo';
+
+    // Un docente no puede estar en dos lugares a la vez el mismo sábado
+    if (form.teacher_id !== 'none' && !esPendiente(form.teacher_id) && inicio !== null && fin !== null) {
+      const choque = asignaciones.find(
+        (a) =>
+          a.id !== editing?.id &&
+          a.teacher_id === form.teacher_id &&
+          a.hora_inicio != null &&
+          a.hora_fin != null &&
+          inicio < a.hora_fin &&
+          a.hora_inicio < fin
+      );
+      if (choque) {
+        const mod = materiaOf(choque.materia_id)?.modulo_numero || '';
+        const gru = grupoOf(choque.grupo_id)?.letra || '';
+        return `El docente ya tiene ${choque.hora_inicio}:00-${choque.hora_fin}:00 en ${sedeName(choque.sede_id)} (módulo ${mod}, grupo ${gru})`;
+      }
+    }
+
+    return null;
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const problema = validar();
+    if (problema) {
+      toast.error(problema);
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const payload = {
         periodo_id: periodoId,
-        sede_id: sedeId,
+        sede_id: form.sede_id,
         materia_id: form.materia_id,
         grupo_id: form.grupo_id,
-        teacher_id: teacherId,
-        dia: 'Sábado',
-        hora_inicio: inicio,
-        hora_fin: fin,
+        teacher_id: form.teacher_id === 'none' ? null : form.teacher_id,
+        dia: DIA,
+        hora_inicio: form.hora_inicio === 'none' ? null : Number(form.hora_inicio),
+        hora_fin: form.hora_fin === 'none' ? null : Number(form.hora_fin),
         confirmada: form.confirmada,
-        updated_at: new Date().toISOString(),
       };
-      const { error } = editando
-        ? await supabase.from('leip_asignaciones').update(datos).eq('id', editando.id)
-        : await supabase.from('leip_asignaciones').insert(datos);
+
+      // Al editar se actualiza la misma fila: no se borra nada antes de guardar
+      const { error } = editing
+        ? await supabase.from('leip_asignaciones').update(payload).eq('id', editing.id)
+        : await supabase.from('leip_asignaciones').insert([payload]);
+
       if (error) {
-        if (error.code === '23505') {
-          toast.error('Esa materia y grupo ya están asignados en este periodo y sede');
+        if ((error as any).code === '23505') {
+          toast.error('Ya existe esa asignación para este periodo, sede, módulo y grupo');
           return;
         }
         throw error;
       }
-      toast.success('Asignación guardada');
-      setAbierto(false);
-      await cargar();
-    } catch (err) {
-      toast.error(mensajeError(err, 'Error al guardar'));
+
+      toast.success(editing ? 'Asignación actualizada' : 'Asignación creada');
+      closeModal();
+      await loadPeriodo(periodoId);
+    } catch (error: any) {
+      console.error('Error saving asignacion:', error);
+      toast.error(error.message || 'Error al guardar la asignación');
     } finally {
-      setGuardando(false);
+      setSubmitting(false);
     }
   };
 
-  const eliminar = async () => {
-    if (!eliminando) return;
-    const { error } = await supabase.from('leip_asignaciones').delete().eq('id', eliminando.id);
-    setEliminando(null);
-    if (error) toast.error(mensajeError(error, 'Error al eliminar'));
-    else {
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    try {
+      const { error } = await supabase.from('leip_asignaciones').delete().eq('id', deleting.id);
+      if (error) throw error;
       toast.success('Asignación eliminada');
-      await cargar();
+      setDeleting(null);
+      await loadPeriodo(periodoId);
+    } catch (error: any) {
+      console.error('Error deleting asignacion:', error);
+      toast.error(error.message || 'Error al eliminar la asignación');
     }
   };
 
-  const ordenadas = [...asignaciones].sort((a, b) =>
-    (a.materia?.orden || 0) - (b.materia?.orden || 0) ||
-    (a.grupo?.orden || 0) - (b.grupo?.orden || 0));
+  // ── Descargas ───────────────────────────────────────────────────────────────
 
-  // ── Búsqueda escrita en la tabla ──────────────────────────────────────────
-  // Busca en materia, módulo, grupo, asesor, horario y estado. Todas las
-  // palabras escritas deben coincidir (ej. "arte pendiente", "juan b").
-  const terminosBusqueda = normalizar(busqueda.trim()).split(/\s+/).filter(Boolean);
-  const visibles = terminosBusqueda.length === 0
-    ? ordenadas
-    : ordenadas.filter(a => {
-        const texto = normalizar([
-          `modulo ${a.materia?.modulo_numero ?? ''}`,
-          a.materia?.nombre ?? '',
-          a.grupo?.letra ?? '',
-          a.teacher?.name || 'sin docente',
-          a.hora_inicio !== null ? `${a.hora_inicio}:00 ${a.hora_fin}:00` : 'sin definir',
-          a.confirmada ? 'confirmada' : 'pendiente',
-        ].join(' '));
-        return terminosBusqueda.every(t => texto.includes(t));
-      });
+  // Calendario académico del periodo elegido (PDF, por sede)
+  const handleCalendario = async () => {
+    if (!periodoId) return;
+    setGenerando(true);
+    try {
+      await generateLeipPeriodoCalendario(periodoId);
+      toast.success('Calendario académico generado');
+    } catch (error: any) {
+      console.error('Error generando calendario:', error);
+      toast.error(error.message || 'Error al generar el calendario');
+    } finally {
+      setGenerando(false);
+    }
+  };
 
-  // Opciones de los selectores buscables
-  const opcionesMateria: Catalogo[] = materias.map(m => ({
-    id: m.id,
-    name: `[${m.modulo_numero}] ${m.nombre}`,
-  }));
+  // Horario del docente (PDF) con todas sus sedes del periodo
+  const handleHorarioDocente = async (teacherId: string) => {
+    const propias = asignaciones.filter(
+      (a) => a.teacher_id === teacherId && a.hora_inicio != null && a.hora_fin != null
+    );
+    if (propias.length === 0) {
+      toast.error('El docente no tiene asignaciones con horario en este periodo');
+      return;
+    }
 
-  // El coordinador se muestra aparte; los docentes salen de toda la tabla de docentes
-  const coordinador = asesores.find(a => rolDe(a) === 'coordinador')?.teacher?.name;
-  const opcionesAsesor: Catalogo[] = [...docentes];
-  // Conserva al asesor ya asignado aunque ya no esté activo en la zona
-  if (editando?.teacher && !opcionesAsesor.some(t => t.id === editando.teacher_id)) {
-    opcionesAsesor.push(editando.teacher);
+    try {
+      const { data } = await supabase
+        .from('teachers')
+        .select('category:categories(category)')
+        .eq('id', teacherId)
+        .maybeSingle();
+      const cat: any = Array.isArray((data as any)?.category)
+        ? (data as any).category[0]
+        : (data as any)?.category;
+      const categoria = String(cat?.category || '').toUpperCase();
+      const contrato = categoria.includes('BASE')
+        ? 'BASE'
+        : categoria.includes('INVITADO')
+        ? 'INVITADO'
+        : categoria || 'N/D';
+
+      const nombre = teachers[teacherId] || 'Sin nombre';
+      const filas: TeacherScheduleRow[] = propias
+        .sort(
+          (a, b) =>
+            (materiaOf(a.materia_id)?.orden ?? 0) - (materiaOf(b.materia_id)?.orden ?? 0) ||
+            sedeName(a.sede_id).localeCompare(sedeName(b.sede_id), 'es')
+        )
+        .map((a) => {
+          const m = materiaOf(a.materia_id);
+          return {
+            teacherName: nombre,
+            contractType: contrato,
+            programName: PROGRAMA_NOMBRE,
+            sede: sedeName(a.sede_id),
+            subjectName: `${m?.modulo_numero} · ${m?.nombre}`,
+            groupName: grupoOf(a.grupo_id)?.letra || '',
+            daySchedules: { Sábado: { start: a.hora_inicio as number, end: a.hora_fin as number } },
+          };
+        });
+
+      downloadTeacherSchedulePDF(nombre, contrato, filas, periodoActual?.nombre || '');
+      toast.success('Horario del docente descargado');
+    } catch (error: any) {
+      console.error('Error generando horario del docente:', error);
+      toast.error('Error al generar el horario del docente');
+    }
+  };
+
+  // ── Crear un módulo en varias sedes de una vez ──────────────────────────────
+
+  const openBulk = () => {
+    setBulkMateria(fMateria !== 'all' ? fMateria : '');
+    setBulkGrupo(fGrupo !== 'all' ? fGrupo : '');
+    setBulkSedes(new Set(sedes.map((s) => s.id)));
+    setIsBulkOpen(true);
+  };
+
+  const toggleBulkSede = (id: string) => {
+    setBulkSedes((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleBulk = async () => {
+    if (!bulkMateria || !bulkGrupo || bulkSedes.size === 0) {
+      toast.error('Elige módulo, grupo y al menos una sede');
+      return;
+    }
+
+    const existentes = new Set(
+      asignaciones
+        .filter((a) => a.materia_id === bulkMateria && a.grupo_id === bulkGrupo)
+        .map((a) => a.sede_id)
+    );
+    const nuevas = [...bulkSedes]
+      .filter((sedeId) => !existentes.has(sedeId))
+      .map((sedeId) => ({
+        periodo_id: periodoId,
+        sede_id: sedeId,
+        materia_id: bulkMateria,
+        grupo_id: bulkGrupo,
+        dia: DIA,
+        confirmada: false,
+      }));
+
+    if (nuevas.length === 0) {
+      toast.info('Ese módulo y grupo ya existen en todas las sedes elegidas');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const { error } = await supabase.from('leip_asignaciones').insert(nuevas);
+      if (error) throw error;
+      const omitidas = bulkSedes.size - nuevas.length;
+      toast.success(
+        `${nuevas.length} asignación${nuevas.length !== 1 ? 'es' : ''} creada${nuevas.length !== 1 ? 's' : ''}` +
+          (omitidas > 0 ? ` (${omitidas} ya existían)` : '')
+      );
+      setIsBulkOpen(false);
+      await loadPeriodo(periodoId);
+    } catch (error: any) {
+      console.error('Error en creación masiva:', error);
+      toast.error(error.message || 'Error al crear las asignaciones');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // ── Filtros y orden ─────────────────────────────────────────────────────────
+
+  const visibles = asignaciones
+    .filter(
+      (a) =>
+        (fSede === 'all' || a.sede_id === fSede) &&
+        (fMateria === 'all' || a.materia_id === fMateria) &&
+        (fGrupo === 'all' || a.grupo_id === fGrupo) &&
+        (fAsesor === 'all' || a.teacher_id === fAsesor)
+    )
+    .sort((a, b) => {
+      const ma = materiaOf(a.materia_id)?.orden ?? 0;
+      const mb = materiaOf(b.materia_id)?.orden ?? 0;
+      if (ma !== mb) return ma - mb;
+      const ga = grupoOf(a.grupo_id)?.orden ?? 0;
+      const gb = grupoOf(b.grupo_id)?.orden ?? 0;
+      if (ga !== gb) return ga - gb;
+      return sedeName(a.sede_id).localeCompare(sedeName(b.sede_id), 'es');
+    });
+
+  const asesoresConAsignacion = [
+    ...new Set(asignaciones.map((a) => a.teacher_id).filter(Boolean) as string[]),
+  ]
+    .map((id) => ({ id, name: teachers[id] || 'Sin nombre' }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+
+  // ── Render ──────────────────────────────────────────────────────────────────
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center h-64">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600" />
+      </div>
+    );
   }
-  opcionesAsesor.sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  const opcionesAsesorConNinguno: Catalogo[] = [{ id: NINGUNO, name: 'Sin docente' }, ...opcionesAsesor];
 
-  const selectorHora = (campo: 'hora_inicio' | 'hora_fin', etiqueta: string) => (
-    <div className="grid gap-2">
-      <Label>{etiqueta}</Label>
-      <Select value={form[campo]} onValueChange={v => setForm({ ...form, [campo]: v })}>
-        <SelectTrigger><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem value={NINGUNO}>Sin definir</SelectItem>
-          {HORAS.map(h => <SelectItem key={h} value={String(h)}>{h}:00</SelectItem>)}
-        </SelectContent>
-      </Select>
-    </div>
-  );
+  const docentesDelForm = docentesOpciones(editing?.teacher_id);
+  const asesoresSedeForm = form.sede_id ? asesoresDeSede(form.sede_id) : [];
 
   return (
-    <div className="space-y-6 p-4">
+    <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-4">
           <Button variant="outline" size="sm" onClick={() => navigate('/programas-leip')}>
-            <ArrowLeft className="h-4 w-4 mr-2" /> Volver
+            <ArrowLeft className="h-4 w-4 mr-2" />
+            Volver
           </Button>
-          <h1 className="text-2xl font-bold">Asignaciones LEIP</h1>
+          <div>
+            <h1 className="text-2xl font-bold text-gray-900 dark:text-slate-100">
+              Horarios LEIP
+            </h1>
+            <p className="text-gray-600 dark:text-slate-400">
+              {periodoActual
+                ? `${periodoActual.nombre}: ${formatFecha(periodoActual.fecha_inicio)} al ${formatFecha(periodoActual.fecha_fin)}`
+                : 'Sin periodo seleccionado'}
+            </p>
+          </div>
         </div>
-        <Button onClick={() => abrir()} disabled={!periodoId || !sedeId || cargando}>
-          <Plus className="h-4 w-4 mr-2" /> Nueva Asignación
-        </Button>
+        <div className="flex gap-2">
+          <Button
+            variant="outline"
+            onClick={handleCalendario}
+            disabled={!periodoId || generando}
+            className="gap-2 text-green-700 hover:text-green-800 hover:bg-green-50"
+          >
+            <Calendar className="h-4 w-4" />
+            {generando ? 'Generando...' : 'Calendario'}
+          </Button>
+          <Button variant="outline" onClick={openBulk} disabled={!periodoId} className="gap-2">
+            <Layers className="h-4 w-4" />
+            Crear en varias sedes
+          </Button>
+          <Button onClick={openCreate} disabled={!periodoId}>
+            <Plus className="h-4 w-4 mr-2" />
+            Nueva asignación
+          </Button>
+        </div>
       </div>
 
-      <Card>
-        <CardContent className="py-4 flex flex-wrap gap-3">
-          <Select value={periodoId} onValueChange={setPeriodoId}>
-            <SelectTrigger className="w-56"><SelectValue placeholder="Periodo" /></SelectTrigger>
-            <SelectContent>
-              {periodos.map(p => (
-                <SelectItem key={p.id} value={p.id}>{p.nombre}{p.activo ? ' (Activo)' : ''}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {/* Sede con búsqueda escrita */}
-          <Buscable
-            className="w-64"
-            value={sedeId}
-            onChange={setSedeId}
-            opciones={sedes}
-            placeholder="Selecciona la sede"
-          />
-          {sedeId && !cargando && (
-            <p className="self-center text-sm text-gray-600 dark:text-slate-400">
-              Coordinador de la sede: <strong>{coordinador || 'sin registrar'}</strong>
-            </p>
-          )}
+      <Card className="bg-blue-50 border-blue-200">
+        <CardContent className="py-4">
+          <div className="flex items-center gap-4 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Label className="text-sm font-medium text-blue-900">Periodo:</Label>
+              <Select value={periodoId} onValueChange={setPeriodoId}>
+                <SelectTrigger className="w-48 bg-white">
+                  <SelectValue placeholder="Elige un periodo" />
+                </SelectTrigger>
+                <SelectContent>
+                  {periodos.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.nombre} {p.activo ? '(activo)' : ''}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center gap-2">
+              <Label className="text-sm font-medium text-blue-900">Sede:</Label>
+              <Select value={fSede} onValueChange={setFSede}>
+                <SelectTrigger className="w-44 bg-white">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todas las sedes</SelectItem>
+                  {sedes.map((s) => (
+                    <SelectItem key={s.id} value={s.id}>
+                      {s.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center gap-2">
+              <Label className="text-sm font-medium text-blue-900">Módulo:</Label>
+              <Select value={fMateria} onValueChange={setFMateria}>
+                <SelectTrigger className="w-44 bg-white">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todos los módulos</SelectItem>
+                  {materias.map((m) => (
+                    <SelectItem key={m.id} value={m.id}>
+                      {m.modulo_numero} · {m.nombre}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center gap-2">
+              <Label className="text-sm font-medium text-blue-900">Grupo:</Label>
+              <Select value={fGrupo} onValueChange={setFGrupo}>
+                <SelectTrigger className="w-36 bg-white">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todos</SelectItem>
+                  {grupos.map((g) => (
+                    <SelectItem key={g.id} value={g.id}>
+                      Grupo {g.letra}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-center gap-2">
+              <Label className="text-sm font-medium text-blue-900">Docente:</Label>
+              <Select value={fAsesor} onValueChange={setFAsesor}>
+                <SelectTrigger className="w-52 bg-white">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todos los docentes</SelectItem>
+                  {asesoresConAsignacion.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <CardTitle>Sábados</CardTitle>
-              <CardDescription>
-                Materias por grupo, docente y horario
-                {sedeId && !cargando && ordenadas.length > 0 && (
-                  <> · {visibles.length} de {ordenadas.length}</>
-                )}
-              </CardDescription>
-            </div>
-            {sedeId && ordenadas.length > 0 && (
-              <div className="relative w-full sm:w-80">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
-                <Input
-                  value={busqueda}
-                  onChange={e => setBusqueda(e.target.value)}
-                  placeholder="Buscar materia, grupo, docente, estado..."
-                  className="pl-9 pr-9"
-                />
-                {busqueda && (
-                  <button
-                    type="button"
-                    onClick={() => setBusqueda('')}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
-                    title="Limpiar búsqueda"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+          <CardTitle>Asignaciones del periodo</CardTitle>
+          <CardDescription>
+            {visibles.length} de {asignaciones.length} asignación
+            {asignaciones.length !== 1 ? 'es' : ''}. Todas las clases son los sábados.
+          </CardDescription>
         </CardHeader>
-        <CardContent className="overflow-x-auto">
-          {!sedeId ? (
-            <p className="text-center text-gray-500 py-8">Selecciona una sede</p>
-          ) : cargando ? (
-            <p className="text-center text-gray-500 py-8">Cargando...</p>
-          ) : ordenadas.length === 0 ? (
-            <p className="text-center text-gray-500 py-8">No hay asignaciones</p>
-          ) : visibles.length === 0 ? (
-            <p className="text-center text-gray-500 py-8">
-              Sin resultados para “{busqueda}”
-            </p>
+        <CardContent>
+          {visibles.length === 0 ? (
+            <div className="text-center py-8 text-gray-500">
+              <Calendar className="h-12 w-12 mx-auto mb-4 opacity-50" />
+              <p>
+                {asignaciones.length === 0
+                  ? 'Este periodo aún no tiene asignaciones'
+                  : 'Ninguna asignación coincide con los filtros'}
+              </p>
+              {asignaciones.length === 0 && (
+                <p className="text-sm">
+                  Usa "Crear en varias sedes" para dar de alta un módulo en todas las sedes.
+                </p>
+              )}
+            </div>
           ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Módulo / Materia</TableHead>
-                  <TableHead>Grupo</TableHead>
-                  <TableHead>Docente</TableHead>
-                  <TableHead>Horario</TableHead>
-                  <TableHead>Estado</TableHead>
-                  <TableHead className="text-right">Acciones</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {visibles.map(a => (
-                  <TableRow
-                    key={a.id}
-                    className="cursor-pointer hover:bg-gray-50 dark:hover:bg-slate-700/40"
-                    onClick={() => abrir(a)}
-                    title="Clic para editar"
-                  >
-                    <TableCell>[{a.materia?.modulo_numero}] {a.materia?.nombre}</TableCell>
-                    <TableCell>{a.grupo?.letra}</TableCell>
-                    <TableCell>{a.teacher?.name || 'Sin docente'}</TableCell>
-                    <TableCell>
-                      {a.hora_inicio !== null ? `${a.hora_inicio}:00 - ${a.hora_fin}:00` : 'Sin definir'}
-                    </TableCell>
-                    <TableCell>{a.confirmada ? 'Confirmada' : 'Pendiente'}</TableCell>
-                    <TableCell className="text-right" onClick={e => e.stopPropagation()}>
-                      <div className="flex justify-end gap-1">
-                        <Button variant="outline" size="sm" onClick={() => abrir(a)} title="Editar">
-                          <Edit className="h-4 w-4" />
-                        </Button>
-                        <Button variant="outline" size="sm" onClick={() => setEliminando(a)} title="Eliminar">
-                          <Trash2 className="h-4 w-4 text-red-600" />
-                        </Button>
-                      </div>
-                    </TableCell>
+            <div className="overflow-x-auto rounded-md border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Sede</TableHead>
+                    <TableHead>Módulo</TableHead>
+                    <TableHead className="w-24">Grupo</TableHead>
+                    <TableHead>Docente</TableHead>
+                    <TableHead>Asesor de la sede</TableHead>
+                    <TableHead className="text-center">Sábado</TableHead>
+                    <TableHead className="text-center">Estado</TableHead>
+                    <TableHead className="text-right">Acciones</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {visibles.map((a) => {
+                    const m = materiaOf(a.materia_id);
+                    return (
+                      <TableRow key={a.id}>
+                        <TableCell className="font-medium">{sedeName(a.sede_id)}</TableCell>
+                        <TableCell>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800 mr-2">
+                            {m?.modulo_numero}
+                          </span>
+                          {m?.nombre}
+                        </TableCell>
+                        <TableCell>{grupoOf(a.grupo_id)?.letra || '-'}</TableCell>
+                        <TableCell>
+                          {a.teacher_id ? (
+                            teachers[a.teacher_id] || 'Sin nombre'
+                          ) : (
+                            <span className="text-gray-400">Sin docente</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-sm text-gray-600">
+                          {asesoresDeSede(a.sede_id).join(', ') || <span className="text-gray-400">-</span>}
+                        </TableCell>
+                        <TableCell className="text-center text-sm">
+                          {a.hora_inicio != null && a.hora_fin != null ? (
+                            <span className="font-semibold text-blue-600">
+                              {a.hora_inicio}:00 - {a.hora_fin}:00
+                            </span>
+                          ) : (
+                            <span className="text-gray-400">Sin horario</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-center">
+                          {a.confirmada ? (
+                            <span className="text-xs font-medium text-green-700">Confirmada</span>
+                          ) : (
+                            <span className="text-xs text-gray-500">Pendiente</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex justify-end gap-1">
+                            {a.teacher_id && !esPendiente(a.teacher_id) && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => handleHorarioDocente(a.teacher_id as string)}
+                                title="Descargar horario del docente (PDF)"
+                                className="text-blue-600 hover:text-blue-700 hover:bg-blue-50"
+                              >
+                                <TableProperties className="h-3 w-3" />
+                              </Button>
+                            )}
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => openEdit(a)}
+                              title="Editar"
+                            >
+                              <Edit className="h-3 w-3" />
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => setDeleting(a)}
+                              title="Eliminar"
+                              className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
           )}
         </CardContent>
       </Card>
 
-      <Dialog open={abierto} onOpenChange={setAbierto}>
-        <DialogContent>
-          <form onSubmit={guardar} className="space-y-4">
+      {/* Nueva / editar asignación */}
+      <Dialog open={isModalOpen} onOpenChange={(open) => !open && closeModal()}>
+        <DialogContent className="max-w-2xl">
+          <form onSubmit={handleSubmit} className="space-y-5">
             <DialogHeader>
-              <DialogTitle>{editando ? 'Editar asignación' : 'Nueva asignación'}</DialogTitle>
-              <DialogDescription>El docente y el horario pueden quedar pendientes.</DialogDescription>
+              <DialogTitle>{editing ? 'Editar asignación' : 'Nueva asignación'}</DialogTitle>
+              <DialogDescription>
+                {periodoActual?.nombre}. Las clases son los sábados.
+              </DialogDescription>
             </DialogHeader>
-            <div className="grid gap-2">
-              <Label>Materia</Label>
-              <Buscable
-                value={form.materia_id}
-                onChange={id => setForm({ ...form, materia_id: id })}
-                opciones={opcionesMateria}
-                placeholder="Seleccionar"
-              />
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-2">
+                <Label>Sede *</Label>
+                <Select
+                  value={form.sede_id}
+                  onValueChange={(v) => setForm({ ...form, sede_id: v })}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Elige la sede" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {sedes.map((s) => (
+                      <SelectItem key={s.id} value={s.id}>
+                        {s.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>Módulo *</Label>
+                <Select
+                  value={form.materia_id}
+                  onValueChange={(v) => setForm({ ...form, materia_id: v })}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Elige el módulo" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {materias.map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.modulo_numero} · {m.nombre}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>Grupo *</Label>
+                <Select
+                  value={form.grupo_id}
+                  onValueChange={(v) => setForm({ ...form, grupo_id: v })}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Elige el grupo" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {grupos.map((g) => (
+                      <SelectItem key={g.id} value={g.id}>
+                        Grupo {g.letra}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
-            <div className="grid gap-2">
-              <Label>Grupo</Label>
-              <Select value={form.grupo_id} onValueChange={v => setForm({ ...form, grupo_id: v })}>
-                <SelectTrigger><SelectValue placeholder="Seleccionar" /></SelectTrigger>
+
+            <div className="space-y-2">
+              <Label>Docente</Label>
+              <Select
+                value={form.teacher_id}
+                onValueChange={(v) => setForm({ ...form, teacher_id: v })}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Sin docente" />
+                </SelectTrigger>
                 <SelectContent>
-                  {grupos.map(g => <SelectItem key={g.id} value={g.id}>{g.letra}</SelectItem>)}
+                  <SelectItem value="none">Sin docente</SelectItem>
+                  {docentesDelForm.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.name}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
+              <label className="flex items-center gap-2 text-xs text-gray-600">
+                <input
+                  type="checkbox"
+                  checked={verTodos}
+                  onChange={(e) => setVerTodos(e.target.checked)}
+                  className="rounded border-gray-300"
+                />
+                Mostrar todos los docentes ({verTodos ? docentesDelForm.length : vinculados.length}{' '}
+                {verTodos ? 'en total' : 'vinculados'})
+              </label>
+              {!verTodos && vinculados.length === 0 && (
+                <p className="text-xs text-amber-600">
+                  No hay docentes vinculados al programa. Marca "Mostrar todos los docentes" o vincúlalos
+                  con el botón Gestionar Maestros.
+                </p>
+              )}
+              {form.sede_id && (
+                <p className="text-xs text-gray-500">
+                  Asesor de la sede en este periodo:{' '}
+                  {asesoresSedeForm.length > 0 ? asesoresSedeForm.join(', ') : 'sin registrar'}
+                </p>
+              )}
             </div>
-            <div className="grid gap-2">
-              <Label>Docente</Label>
-              <Buscable
-                value={form.teacher_id}
-                onChange={id => setForm({ ...form, teacher_id: id })}
-                opciones={opcionesAsesorConNinguno}
-                placeholder="Sin docente"
-              />
-            </div>
+
             <div className="grid grid-cols-2 gap-4">
-              {selectorHora('hora_inicio', 'Hora inicio')}
-              {selectorHora('hora_fin', 'Hora fin')}
+              <div className="space-y-2">
+                <Label>Hora de inicio (sábado)</Label>
+                <Select
+                  value={form.hora_inicio}
+                  onValueChange={(v) => setForm({ ...form, hora_inicio: v })}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Sin horario</SelectItem>
+                    {HORAS_INICIO.map((h) => (
+                      <SelectItem key={h} value={String(h)}>
+                        {h}:00
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>Hora de fin (sábado)</Label>
+                <Select
+                  value={form.hora_fin}
+                  onValueChange={(v) => setForm({ ...form, hora_fin: v })}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Sin horario</SelectItem>
+                    {HORAS_FIN.map((h) => (
+                      <SelectItem key={h} value={String(h)}>
+                        {h}:00
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
+
             <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={form.confirmada}
-                onChange={e => setForm({ ...form, confirmada: e.target.checked })} />
+              <input
+                type="checkbox"
+                checked={form.confirmada}
+                onChange={(e) => setForm({ ...form, confirmada: e.target.checked })}
+                className="rounded border-gray-300"
+              />
               Asignación confirmada
             </label>
+
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setAbierto(false)}>Cancelar</Button>
-              <Button type="submit" disabled={guardando}>{guardando ? 'Guardando...' : 'Guardar'}</Button>
+              <Button type="button" variant="outline" onClick={closeModal} disabled={submitting}>
+                Cancelar
+              </Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Guardando...' : editing ? 'Guardar cambios' : 'Crear asignación'}
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
 
-      <AlertDialog open={!!eliminando} onOpenChange={o => !o && setEliminando(null)}>
+      {/* Crear un módulo en varias sedes */}
+      <Dialog open={isBulkOpen} onOpenChange={setIsBulkOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Crear en varias sedes</DialogTitle>
+            <DialogDescription>
+              Da de alta un módulo y grupo en las sedes que elijas. El docente y el horario se
+              asignan después, sede por sede. Las que ya existen se omiten.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <Label>Módulo *</Label>
+              <Select value={bulkMateria} onValueChange={setBulkMateria}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Elige el módulo" />
+                </SelectTrigger>
+                <SelectContent>
+                  {materias.map((m) => (
+                    <SelectItem key={m.id} value={m.id}>
+                      {m.modulo_numero} · {m.nombre}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label>Grupo *</Label>
+              <Select value={bulkGrupo} onValueChange={setBulkGrupo}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Elige el grupo" />
+                </SelectTrigger>
+                <SelectContent>
+                  {grupos.map((g) => (
+                    <SelectItem key={g.id} value={g.id}>
+                      Grupo {g.letra}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label>Sedes ({bulkSedes.size} de {sedes.length})</Label>
+              <div className="flex gap-3 text-xs">
+                <button
+                  type="button"
+                  className="text-blue-600 hover:underline"
+                  onClick={() => setBulkSedes(new Set(sedes.map((s) => s.id)))}
+                >
+                  Todas
+                </button>
+                <button
+                  type="button"
+                  className="text-blue-600 hover:underline"
+                  onClick={() => setBulkSedes(new Set())}
+                >
+                  Ninguna
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 max-h-56 overflow-y-auto rounded-md border p-3">
+              {sedes.map((s) => (
+                <label key={s.id} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={bulkSedes.has(s.id)}
+                    onChange={() => toggleBulkSede(s.id)}
+                    className="rounded border-gray-300"
+                  />
+                  {s.name}
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setIsBulkOpen(false)} disabled={submitting}>
+              Cancelar
+            </Button>
+            <Button onClick={handleBulk} disabled={submitting}>
+              {submitting ? 'Creando...' : 'Crear asignaciones'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirmar eliminación */}
+      <AlertDialog open={!!deleting} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>¿Eliminar asignación?</AlertDialogTitle>
+            <AlertDialogTitle>¿Eliminar esta asignación?</AlertDialogTitle>
             <AlertDialogDescription>
-              {eliminando?.materia?.nombre}, grupo {eliminando?.grupo?.letra}.
+              {deleting && (
+                <span className="block bg-gray-50 p-3 rounded-md text-sm space-y-1 mt-2">
+                  <span className="block">
+                    <strong>Sede:</strong> {sedeName(deleting.sede_id)}
+                  </span>
+                  <span className="block">
+                    <strong>Módulo:</strong> {materiaOf(deleting.materia_id)?.modulo_numero} ·{' '}
+                    {materiaOf(deleting.materia_id)?.nombre}
+                  </span>
+                  <span className="block">
+                    <strong>Grupo:</strong> {grupoOf(deleting.grupo_id)?.letra}
+                  </span>
+                </span>
+              )}
+              Esta acción no se puede deshacer.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancelar</AlertDialogCancel>
-            <AlertDialogAction onClick={eliminar} className="bg-red-600 hover:bg-red-700">
+            <AlertDialogAction onClick={confirmDelete} className="bg-red-600 hover:bg-red-700">
               Eliminar
             </AlertDialogAction>
           </AlertDialogFooter>
