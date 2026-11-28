@@ -46,7 +46,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Plus, Edit, Trash2, ArrowLeft, Calendar, Layers } from 'lucide-react';
 
-// Modelo nuevo de LEIP: una asignación = periodo + sede + módulo + grupo (+ asesor y horario).
+// Modelo nuevo de LEIP: una asignación = periodo + sede + módulo + grupo (+ docente y horario).
 // Los grupos son letras compartidas por todas las sedes; los módulos van del I al XVI.
 // LEIP es sabatino, así que el día siempre es Sábado.
 
@@ -129,7 +129,8 @@ export default function HorariosLeipPage() {
   const [materias, setMaterias] = useState<Materia[]>([]);
   const [grupos, setGrupos] = useState<Grupo[]>([]);
   const [teachers, setTeachers] = useState<Record<string, string>>({});
-  const [asesores, setAsesores] = useState<Asesor[]>([]);
+  const [asesores, setAsesores] = useState<Asesor[]>([]); // asesores coordinadores por sede y periodo
+  const [vinculados, setVinculados] = useState<string[]>([]); // docentes vinculados al programa LEIP
   const [asignaciones, setAsignaciones] = useState<Asignacion[]>([]);
 
   const [loading, setLoading] = useState(true);
@@ -165,20 +166,22 @@ export default function HorariosLeipPage() {
   const loadBase = async () => {
     setLoading(true);
     try {
-      const [per, sed, mat, gru, tea] = await Promise.all([
+      const [per, sed, mat, gru, tea, vin] = await Promise.all([
         supabase.from('leip_periodos').select('*').order('fecha_inicio', { ascending: false }),
         supabase.from('sedes').select('id, name').order('name'),
         supabase.from('leip_materias').select('id, nombre, modulo_numero, orden').order('orden'),
         supabase.from('leip_grupos_catalogo').select('id, letra, orden').order('orden'),
         supabase.from('teachers').select('id, name'),
+        supabase.from('teacher_leip_program').select('teacher_id'),
       ]);
-      for (const r of [per, sed, mat, gru, tea]) if (r.error) throw r.error;
+      for (const r of [per, sed, mat, gru, tea, vin]) if (r.error) throw r.error;
 
       setPeriodos(per.data || []);
       setSedes(sed.data || []);
       setMaterias(mat.data || []);
       setGrupos(gru.data || []);
       setTeachers(Object.fromEntries((tea.data || []).map((t: any) => [t.id, t.name])));
+      setVinculados([...new Set((vin.data || []).map((v: any) => v.teacher_id as string))]);
 
       const lista = (per.data || []) as Periodo[];
       const activo = lista.find((p) => p.activo) || lista[0];
@@ -216,16 +219,24 @@ export default function HorariosLeipPage() {
   const materiaOf = (id: string) => materias.find((m) => m.id === id);
   const grupoOf = (id: string) => grupos.find((g) => g.id === id);
 
-  // Asesores activos de una sede en el periodo (más el actual, si se está editando)
-  const asesoresDeSede = (sedeId: string, incluir?: string | null) => {
-    const ids = new Set(
-      asesores.filter((a) => a.sede_id === sedeId && a.activo !== false).map((a) => a.teacher_id)
-    );
+  // Docentes vinculados al programa LEIP (más el actual, si se está editando)
+  const docentesOpciones = (incluir?: string | null) => {
+    const ids = new Set(vinculados);
     if (incluir) ids.add(incluir);
     return [...ids]
       .map((id) => ({ id, name: teachers[id] || 'Sin nombre' }))
       .sort((a, b) => a.name.localeCompare(b.name, 'es'));
   };
+
+  // Asesores coordinadores de una sede en el periodo (solo informativo)
+  const asesoresDeSede = (sedeId: string) =>
+    [...new Set(asesores.filter((a) => a.sede_id === sedeId && a.activo !== false).map((a) => a.teacher_id))]
+      .map((id) => teachers[id] || 'Sin nombre')
+      .sort((a, b) => a.localeCompare(b, 'es'));
+
+  // "definir pendiente" es un marcador: puede repetirse en el mismo horario
+  const esPendiente = (id: string | null) =>
+    !!id && (teachers[id] || '').trim().toLowerCase() === 'definir pendiente';
 
   const periodoActual = periodos.find((p) => p.id === periodoId);
 
@@ -286,8 +297,8 @@ export default function HorariosLeipPage() {
     );
     if (repetida) return 'Ya existe esa asignación para este periodo, sede, módulo y grupo';
 
-    // Un asesor no puede estar en dos lugares a la vez el mismo sábado
-    if (form.teacher_id !== 'none' && inicio !== null && fin !== null) {
+    // Un docente no puede estar en dos lugares a la vez el mismo sábado
+    if (form.teacher_id !== 'none' && !esPendiente(form.teacher_id) && inicio !== null && fin !== null) {
       const choque = asignaciones.find(
         (a) =>
           a.id !== editing?.id &&
@@ -300,7 +311,7 @@ export default function HorariosLeipPage() {
       if (choque) {
         const mod = materiaOf(choque.materia_id)?.modulo_numero || '';
         const gru = grupoOf(choque.grupo_id)?.letra || '';
-        return `El asesor ya tiene ${choque.hora_inicio}:00-${choque.hora_fin}:00 en ${sedeName(choque.sede_id)} (módulo ${mod}, grupo ${gru})`;
+        return `El docente ya tiene ${choque.hora_inicio}:00-${choque.hora_fin}:00 en ${sedeName(choque.sede_id)} (módulo ${mod}, grupo ${gru})`;
       }
     }
 
@@ -467,7 +478,8 @@ export default function HorariosLeipPage() {
     );
   }
 
-  const asesoresDelForm = asesoresDeSede(form.sede_id, editing?.teacher_id);
+  const docentesDelForm = docentesOpciones(editing?.teacher_id);
+  const asesoresSedeForm = form.sede_id ? asesoresDeSede(form.sede_id) : [];
 
   return (
     <div className="space-y-6">
@@ -567,13 +579,13 @@ export default function HorariosLeipPage() {
               </Select>
             </div>
             <div className="flex items-center gap-2">
-              <Label className="text-sm font-medium text-blue-900">Asesor:</Label>
+              <Label className="text-sm font-medium text-blue-900">Docente:</Label>
               <Select value={fAsesor} onValueChange={setFAsesor}>
                 <SelectTrigger className="w-52 bg-white">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">Todos los asesores</SelectItem>
+                  <SelectItem value="all">Todos los docentes</SelectItem>
                   {asesoresConAsignacion.map((t) => (
                     <SelectItem key={t.id} value={t.id}>
                       {t.name}
@@ -617,7 +629,8 @@ export default function HorariosLeipPage() {
                     <TableHead>Sede</TableHead>
                     <TableHead>Módulo</TableHead>
                     <TableHead className="w-24">Grupo</TableHead>
-                    <TableHead>Asesor</TableHead>
+                    <TableHead>Docente</TableHead>
+                    <TableHead>Asesor de la sede</TableHead>
                     <TableHead className="text-center">Sábado</TableHead>
                     <TableHead className="text-center">Estado</TableHead>
                     <TableHead className="text-right">Acciones</TableHead>
@@ -640,8 +653,11 @@ export default function HorariosLeipPage() {
                           {a.teacher_id ? (
                             teachers[a.teacher_id] || 'Sin nombre'
                           ) : (
-                            <span className="text-gray-400">Sin asesor</span>
+                            <span className="text-gray-400">Sin docente</span>
                           )}
+                        </TableCell>
+                        <TableCell className="text-sm text-gray-600">
+                          {asesoresDeSede(a.sede_id).join(', ') || <span className="text-gray-400">-</span>}
                         </TableCell>
                         <TableCell className="text-center text-sm">
                           {a.hora_inicio != null && a.hora_fin != null ? (
@@ -706,7 +722,7 @@ export default function HorariosLeipPage() {
                 <Label>Sede *</Label>
                 <Select
                   value={form.sede_id}
-                  onValueChange={(v) => setForm({ ...form, sede_id: v, teacher_id: 'none' })}
+                  onValueChange={(v) => setForm({ ...form, sede_id: v })}
                 >
                   <SelectTrigger>
                     <SelectValue placeholder="Elige la sede" />
@@ -759,30 +775,33 @@ export default function HorariosLeipPage() {
             </div>
 
             <div className="space-y-2">
-              <Label>Asesor</Label>
+              <Label>Docente</Label>
               <Select
                 value={form.teacher_id}
                 onValueChange={(v) => setForm({ ...form, teacher_id: v })}
-                disabled={!form.sede_id}
               >
                 <SelectTrigger>
-                  <SelectValue
-                    placeholder={form.sede_id ? 'Sin asesor' : 'Primero elige la sede'}
-                  />
+                  <SelectValue placeholder="Sin docente" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">Sin asesor</SelectItem>
-                  {asesoresDelForm.map((t) => (
+                  <SelectItem value="none">Sin docente</SelectItem>
+                  {docentesDelForm.map((t) => (
                     <SelectItem key={t.id} value={t.id}>
                       {t.name}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              {form.sede_id && asesoresDelForm.length === 0 && (
+              {docentesDelForm.length === 0 && (
                 <p className="text-xs text-amber-600">
-                  Esta sede no tiene asesores activos en este periodo. Agrégalos en la pantalla de
-                  asesores por sede.
+                  Aún no hay docentes vinculados al programa LEIP. Vincúlalos desde Programas LEIP
+                  (columna Maestros).
+                </p>
+              )}
+              {form.sede_id && (
+                <p className="text-xs text-gray-500">
+                  Asesor de la sede en este periodo:{' '}
+                  {asesoresSedeForm.length > 0 ? asesoresSedeForm.join(', ') : 'sin registrar'}
                 </p>
               )}
             </div>
@@ -856,7 +875,7 @@ export default function HorariosLeipPage() {
           <DialogHeader>
             <DialogTitle>Crear en varias sedes</DialogTitle>
             <DialogDescription>
-              Da de alta un módulo y grupo en las sedes que elijas. El asesor y el horario se
+              Da de alta un módulo y grupo en las sedes que elijas. El docente y el horario se
               asignan después, sede por sede. Las que ya existen se omiten.
             </DialogDescription>
           </DialogHeader>
