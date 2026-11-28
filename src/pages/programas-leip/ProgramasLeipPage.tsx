@@ -1,4 +1,4 @@
-// En la nueva estructura LEIP esta página administra periodos y asesores por zona (sede)
+// En la nueva estructura LEIP esta página administra periodos, y el coordinador y los docentes de cada sede
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '@/lib/supabase';
@@ -23,6 +23,11 @@ import { Plus, Edit, Trash2, Clock } from 'lucide-react';
 
 const FORM_VACIO = { nombre: '', fecha_inicio: '', fecha_fin: '' };
 
+type Rol = 'docente' | 'coordinador';
+const rolDe = (a: LeipAsesorZona): Rol =>
+  ((a as LeipAsesorZona & { rol?: string }).rol as Rol) || 'docente';
+const MAX_DOCENTES_POR_SEDE = 2;
+
 export default function ProgramasLeipPage() {
   const [periodos, setPeriodos] = useState<LeipPeriodo[]>([]);
   const [periodoId, setPeriodoId] = useState('');
@@ -31,6 +36,7 @@ export default function ProgramasLeipPage() {
   const [teachers, setTeachers] = useState<Catalogo[]>([]);
   const [nuevoTeacher, setNuevoTeacher] = useState('');
   const [nuevaSede, setNuevaSede] = useState('');
+  const [nuevoRol, setNuevoRol] = useState<Rol>('docente');
   const [abierto, setAbierto] = useState(false);
   const [editando, setEditando] = useState<LeipPeriodo | null>(null);
   const [form, setForm] = useState(FORM_VACIO);
@@ -148,9 +154,20 @@ export default function ProgramasLeipPage() {
 
   const agregarAsesor = async () => {
     if (!periodoId || !nuevoTeacher || !nuevaSede) return;
+    const activosSede = asesores.filter(a => a.sede_id === nuevaSede && a.activo);
+    if (nuevoRol === 'coordinador' && activosSede.some(a => rolDe(a) === 'coordinador')) {
+      toast.error('Esa sede ya tiene un coordinador activo');
+      return;
+    }
+    if (nuevoRol === 'docente'
+      && activosSede.filter(a => rolDe(a) === 'docente').length >= MAX_DOCENTES_POR_SEDE) {
+      toast.error(`Cada sede tiene máximo ${MAX_DOCENTES_POR_SEDE} docentes activos`);
+      return;
+    }
     setOcupado(true);
     const { error } = await supabase.from('leip_asesor_periodo_zona').insert({
       periodo_id: periodoId, teacher_id: nuevoTeacher, sede_id: nuevaSede, activo: true,
+      rol: nuevoRol,
     });
     setOcupado(false);
     if (error) {
@@ -161,15 +178,18 @@ export default function ProgramasLeipPage() {
     await cargarAsesores(periodoId);
   };
 
-  const cambiarAsesor = async (id: string, cambios: { activo?: boolean; sede_id?: string }) => {
+  const cambiarAsesor = async (id: string, cambios: { activo?: boolean; sede_id?: string; rol?: Rol }) => {
     const { error } = await supabase.from('leip_asesor_periodo_zona').update(cambios).eq('id', id);
     if (error) toast.error(mensajeError(error, 'Error al actualizar asesor'));
     await cargarAsesores(periodoId);
   };
 
-  // Un asesor solo puede tener una sede por periodo
+  // Una persona solo puede estar en una sede por periodo
   const disponibles = teachers.filter(t => !asesores.some(a => a.teacher_id === t.id));
+  const nombreSede = (id: string | null) => sedes.find(s => s.id === id)?.name || '';
   const ordenados = [...asesores].sort((a, b) =>
+    nombreSede(a.sede_id).localeCompare(nombreSede(b.sede_id), 'es') ||
+    (rolDe(a) === rolDe(b) ? 0 : rolDe(a) === 'coordinador' ? -1 : 1) ||
     (a.teacher?.name || '').localeCompare(b.teacher?.name || '', 'es'));
 
   return (
@@ -234,8 +254,10 @@ export default function ProgramasLeipPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Asesores por zona</CardTitle>
-          <CardDescription>Cada asesor tiene una sede por periodo.</CardDescription>
+          <CardTitle>Coordinador y docentes por sede</CardTitle>
+          <CardDescription>
+            Cada sede tiene un coordinador responsable y hasta 2 docentes. Una persona solo puede estar en una sede por periodo.
+          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="flex flex-wrap gap-3">
@@ -257,6 +279,13 @@ export default function ProgramasLeipPage() {
                 {sedes.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
               </SelectContent>
             </Select>
+            <Select value={nuevoRol} onValueChange={v => setNuevoRol(v as Rol)}>
+              <SelectTrigger className="w-44"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="docente">Docente</SelectItem>
+                <SelectItem value="coordinador">Coordinador</SelectItem>
+              </SelectContent>
+            </Select>
             <Button onClick={agregarAsesor} disabled={ocupado || !periodoId || !nuevoTeacher || !nuevaSede}>
               Agregar
             </Button>
@@ -264,8 +293,9 @@ export default function ProgramasLeipPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Asesor</TableHead>
+                <TableHead>Persona</TableHead>
                 <TableHead>Sede</TableHead>
+                <TableHead>Rol</TableHead>
                 <TableHead className="text-right">Estado</TableHead>
               </TableRow>
             </TableHeader>
@@ -278,6 +308,15 @@ export default function ProgramasLeipPage() {
                       <SelectTrigger className="w-56"><SelectValue placeholder="Sin sede" /></SelectTrigger>
                       <SelectContent>
                         {sedes.map(s => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </TableCell>
+                  <TableCell>
+                    <Select value={rolDe(a)} onValueChange={v => cambiarAsesor(a.id, { rol: v as Rol })}>
+                      <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="docente">Docente</SelectItem>
+                        <SelectItem value="coordinador">Coordinador</SelectItem>
                       </SelectContent>
                     </Select>
                   </TableCell>

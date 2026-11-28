@@ -25,6 +25,8 @@ import { Label } from '@/components/ui/label';
 import { Plus, Edit, Trash2, ArrowLeft, Search, X, ChevronsUpDown, Check } from 'lucide-react';
 
 const NINGUNO = 'none';
+const rolDe = (a: LeipAsesorZona) =>
+  (a as LeipAsesorZona & { rol?: string }).rol || 'docente';
 const HORAS = Array.from({ length: 15 }, (_, i) => i + 7); // 7 a 21
 const FORM_VACIO = {
   materia_id: '', grupo_id: '', teacher_id: NINGUNO,
@@ -244,7 +246,7 @@ export default function LeipHorariosPage() {
       return;
     }
     if (form.confirmada && (!teacherId || inicio === null)) {
-      toast.error('Para confirmar se requiere asesor y horario');
+      toast.error('Para confirmar se requiere docente y horario');
       return;
     }
 
@@ -264,7 +266,7 @@ export default function LeipHorariosPage() {
         const { data, error } = await consulta;
         if (error) throw error;
         if (data && data.length > 0) {
-          toast.error('El asesor ya tiene una asignación LEIP en ese horario');
+          toast.error('El docente ya tiene una asignación LEIP en ese horario');
           return;
         }
       }
@@ -327,7 +329,7 @@ export default function LeipHorariosPage() {
           `modulo ${a.materia?.modulo_numero ?? ''}`,
           a.materia?.nombre ?? '',
           a.grupo?.letra ?? '',
-          a.teacher?.name || 'sin asesor',
+          a.teacher?.name || 'sin docente',
           a.hora_inicio !== null ? `${a.hora_inicio}:00 ${a.hora_fin}:00` : 'sin definir',
           a.confirmada ? 'confirmada' : 'pendiente',
         ].join(' '));
@@ -340,13 +342,17 @@ export default function LeipHorariosPage() {
     name: `[${m.modulo_numero}] ${m.nombre}`,
   }));
 
-  const opcionesAsesor: Catalogo[] = asesores.flatMap(a => (a.teacher ? [a.teacher] : []));
+  // Solo los docentes de la sede dan clase; el coordinador se muestra aparte
+  const coordinador = asesores.find(a => rolDe(a) === 'coordinador')?.teacher?.name;
+  const opcionesAsesor: Catalogo[] = asesores
+    .filter(a => rolDe(a) !== 'coordinador')
+    .flatMap(a => (a.teacher ? [a.teacher] : []));
   // Conserva al asesor ya asignado aunque ya no esté activo en la zona
   if (editando?.teacher && !opcionesAsesor.some(t => t.id === editando.teacher_id)) {
     opcionesAsesor.push(editando.teacher);
   }
   opcionesAsesor.sort((a, b) => a.name.localeCompare(b.name, 'es'));
-  const opcionesAsesorConNinguno: Catalogo[] = [{ id: NINGUNO, name: 'Sin asesor' }, ...opcionesAsesor];
+  const opcionesAsesorConNinguno: Catalogo[] = [{ id: NINGUNO, name: 'Sin docente' }, ...opcionesAsesor];
 
   const selectorHora = (campo: 'hora_inicio' | 'hora_fin', etiqueta: string) => (
     <div className="grid gap-2">
@@ -393,6 +399,11 @@ export default function LeipHorariosPage() {
             opciones={sedes}
             placeholder="Selecciona la sede"
           />
+          {sedeId && !cargando && (
+            <p className="self-center text-sm text-gray-600 dark:text-slate-400">
+              Coordinador de la sede: <strong>{coordinador || 'sin registrar'}</strong>
+            </p>
+          )}
         </CardContent>
       </Card>
 
@@ -402,7 +413,7 @@ export default function LeipHorariosPage() {
             <div>
               <CardTitle>Sábados</CardTitle>
               <CardDescription>
-                Materias por grupo, asesor y horario
+                Materias por grupo, docente y horario
                 {sedeId && !cargando && ordenadas.length > 0 && (
                   <> · {visibles.length} de {ordenadas.length}</>
                 )}
@@ -414,7 +425,7 @@ export default function LeipHorariosPage() {
                 <Input
                   value={busqueda}
                   onChange={e => setBusqueda(e.target.value)}
-                  placeholder="Buscar materia, grupo, asesor, estado..."
+                  placeholder="Buscar materia, grupo, docente, estado..."
                   className="pl-9 pr-9"
                 />
                 {busqueda && (
@@ -448,7 +459,7 @@ export default function LeipHorariosPage() {
                 <TableRow>
                   <TableHead>Módulo / Materia</TableHead>
                   <TableHead>Grupo</TableHead>
-                  <TableHead>Asesor</TableHead>
+                  <TableHead>Docente</TableHead>
                   <TableHead>Horario</TableHead>
                   <TableHead>Estado</TableHead>
                   <TableHead className="text-right">Acciones</TableHead>
@@ -464,7 +475,7 @@ export default function LeipHorariosPage() {
                   >
                     <TableCell>[{a.materia?.modulo_numero}] {a.materia?.nombre}</TableCell>
                     <TableCell>{a.grupo?.letra}</TableCell>
-                    <TableCell>{a.teacher?.name || 'Sin asesor'}</TableCell>
+                    <TableCell>{a.teacher?.name || 'Sin docente'}</TableCell>
                     <TableCell>
                       {a.hora_inicio !== null ? `${a.hora_inicio}:00 - ${a.hora_fin}:00` : 'Sin definir'}
                     </TableCell>
@@ -492,7 +503,7 @@ export default function LeipHorariosPage() {
           <form onSubmit={guardar} className="space-y-4">
             <DialogHeader>
               <DialogTitle>{editando ? 'Editar asignación' : 'Nueva asignación'}</DialogTitle>
-              <DialogDescription>El asesor y el horario pueden quedar pendientes.</DialogDescription>
+              <DialogDescription>El docente y el horario pueden quedar pendientes.</DialogDescription>
             </DialogHeader>
             <div className="grid gap-2">
               <Label>Materia</Label>
@@ -513,12 +524,12 @@ export default function LeipHorariosPage() {
               </Select>
             </div>
             <div className="grid gap-2">
-              <Label>Asesor de la zona</Label>
+              <Label>Docente de la sede</Label>
               <Buscable
                 value={form.teacher_id}
                 onChange={id => setForm({ ...form, teacher_id: id })}
                 opciones={opcionesAsesorConNinguno}
-                placeholder="Sin asesor"
+                placeholder="Sin docente"
               />
             </div>
             <div className="grid grid-cols-2 gap-4">
