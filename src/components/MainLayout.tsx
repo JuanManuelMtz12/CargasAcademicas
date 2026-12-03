@@ -53,10 +53,11 @@ const menuGroups: MenuGroup[] = [
       { icon: FolderOpen, label: 'Programas Académicos', path: '/programas', moduleId: 'programas' },
     ],
   },
-  {
+    {
     label: 'LEIP',
     items: [
       { icon: FolderOpen, label: 'Programas LEIP', path: '/programas-leip', moduleId: 'programas-leip' },
+      { icon: Clock, label: 'Asignaciones LEIP', path: '/leip-horarios', moduleId: 'programas-leip' },
       { icon: BookOpen, label: 'Materias LEIP', path: '/materias-leip', moduleId: 'materias-leip' },
       { icon: Building, label: 'Grupos LEIP', path: '/grupos-leip', moduleId: 'grupos-leip' },
     ],
