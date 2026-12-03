@@ -59,6 +59,7 @@ import {
   ChevronRight,
   ChevronDown,
   MapPin,
+  GraduationCap,
 } from 'lucide-react';
 import ManageTeachersModal from '@/components/ManageTeachersModal';
 import CalendarioAcademicoModal from '@/components/CalendarioAcademicoModal';
@@ -114,6 +115,16 @@ const semesterTypeFromStartDate = (startDate: string): SemesterType => {
   const month = Number(startDate.split('-')[1]);
   return month >= 8 || month === 1 ? 'nones' : 'pares';
 };
+
+// ── Detección de LEIP ────────────────────────────────────────────────────────
+// LEIP (Licenciatura en Educación e Innovación Pedagógica) vive en su propia
+// vista (/programas-leip). En la base está guardada como tipo 'LIC', así que
+// se detecta por nombre además del tipo. "Intervención Educativa" NO es LEIP.
+const normalizar = (s: string) =>
+  s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+const esProgramaLeip = (p: { type: string; name: string }): boolean =>
+  p.type === 'LEIP' || /innovacion.*pedagog/.test(normalizar(p.name || ''));
 
 export default function ProgramasPage() {
   const { allowedPrograms, isAdmin, loading: permissionsLoading } = usePermissions();
@@ -177,11 +188,14 @@ export default function ProgramasPage() {
         programsQuery = programsQuery.in('id', allowedPrograms);
       }
 
-      const { data: programsData, error: programsError } = await programsQuery;
+      const { data: rawPrograms, error: programsError } = await programsQuery;
       if (programsError) throw programsError;
 
+      // LEIP se administra en su propia vista
+      const programsData = (rawPrograms || []).filter((p) => !esProgramaLeip(p));
+
       const programsWithCounts = await Promise.all(
-        (programsData || []).map(async (program) => {
+        programsData.map(async (program) => {
           const { count: maestrosCount } = await supabase
             .from('teacher_program')
             .select('*', { count: 'exact', head: true })
@@ -290,7 +304,9 @@ export default function ProgramasPage() {
       if (programsError) throw programsError;
 
       const progMap = new Map<string, { name: string; sede: string }>();
-      (allPrograms || []).forEach((p: any) => {
+      (allPrograms || [])
+        .filter((p: any) => !esProgramaLeip(p))
+        .forEach((p: any) => {
         const sede = Array.isArray(p.sede) ? p.sede[0] : p.sede;
         progMap.set(p.id, { name: p.name, sede: sede?.name || '' });
       });
@@ -568,7 +584,9 @@ export default function ProgramasPage() {
     try {
       const programData: ProgramInsert = {
         name: formData.name.trim(),
-        type: formData.type,
+        type: esProgramaLeip({ type: formData.type, name: formData.name })
+          ? 'LEIP'
+          : formData.type,
         coordinator_id: formData.coordinator_id || null,
         sede_id: formData.sede_id || null,
       };
@@ -767,10 +785,21 @@ export default function ProgramasPage() {
         <div>
           <h1 className="text-3xl font-bold text-gray-900 dark:text-slate-100">Programas Académicos</h1>
           <p className="text-gray-600 dark:text-slate-400 mt-1">
-            Gestión de licenciaturas y maestrías
+            Gestión de licenciaturas y maestrías (LEIP tiene su propia vista)
           </p>
         </div>
         <div className="flex gap-2">
+          {/* ── Acceso a la vista de LEIP ── */}
+          <Link to="/programas-leip">
+            <Button
+              variant="outline"
+              className="gap-2 border-green-600 text-green-700 hover:bg-green-50"
+            >
+              <GraduationCap className="w-4 h-4" />
+              Programas LEIP
+            </Button>
+          </Link>
+
           {/* ── Selector de docente para el Concentrado ── */}
           <Select value={selectedTeacherId} onValueChange={setSelectedTeacherId}>
             <SelectTrigger className="w-[220px]">
@@ -944,7 +973,6 @@ export default function ProgramasPage() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="LIC">Licenciatura (LIC)</SelectItem>
-                    <SelectItem value="LEIP">Licenciatura en Educación Inicial y Preescolar (LEIP)</SelectItem>
                     <SelectItem value="MAE">Maestría (MAE)</SelectItem>
                   </SelectContent>
                 </Select>
